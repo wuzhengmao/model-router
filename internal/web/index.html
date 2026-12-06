@@ -66,6 +66,8 @@
     padding: 18px;
   }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+  .sticky-field { flex-direction: row; align-items: center; gap: 8px; }
+  .sticky-field input[type="checkbox"] { width: 16px; height: 16px; padding: 0; margin: 0; accent-color: var(--accent); }
   label { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 12px; }
   input, select, textarea {
     background: var(--panel-2);
@@ -1106,6 +1108,8 @@
       // §24.31 M171: the visual page has no balance editor, so the object is
       // carried through untouched instead of being dropped on save.
       balance: null,
+      // §24.33 M188: sticky is a plain instance boolean with a checkbox.
+      sticky: false,
       remoteCapabilities: {},
       capErrors: {},
       remoteModels: [],
@@ -1140,6 +1144,8 @@
     inst.api_key = raw.api_key || '';
     inst.provider = String(raw.provider || '').toLowerCase();
     inst.timeout = raw.timeout || '15s';
+    // §24.33 M188/M15hq: keep sticky through a load/save round trip.
+    inst.sticky = raw.sticky === true;
     if (Array.isArray(raw.models)) {
       inst.models = raw.models.slice();
     }
@@ -1459,12 +1465,24 @@
     var apiKey = field('api_key', inst.api_key, 'sk-...', 'password');
     var timeout = field('timeout（可选）', inst.timeout, '15s');
     [name.label, baseURL.label, apiKey.label, timeout.label].forEach(function (node) { grid.appendChild(node); });
+
+    // §24.33 M188: per-instance session affinity switch.
+    var stickyField = document.createElement('label');
+    stickyField.className = 'sticky-field';
+    stickyField.title = '同一会话优先回到上次成功的实例（只影响首次尝试次序）';
+    var stickyInput = document.createElement('input');
+    stickyInput.type = 'checkbox';
+    stickyInput.checked = inst.sticky === true;
+    stickyField.appendChild(stickyInput);
+    stickyField.appendChild(document.createTextNode('会话粘连（sticky）'));
+    grid.appendChild(stickyField);
     card.appendChild(grid);
 
     name.input.addEventListener('input', function () { inst.name = name.input.value; });
     baseURL.input.addEventListener('input', function () { inst.base_url = baseURL.input.value; });
     apiKey.input.addEventListener('input', function () { inst.api_key = apiKey.input.value; });
     timeout.input.addEventListener('input', function () { inst.timeout = timeout.input.value; });
+    stickyInput.addEventListener('change', function () { inst.sticky = stickyInput.checked; });
 
     var actions = document.createElement('div');
     actions.className = 'actions';
@@ -2058,6 +2076,9 @@
       }
       if (inst.balance) {
         item.balance = inst.balance;
+      }
+      if (inst.sticky === true) {
+        item.sticky = true;
       }
     });
     return out;

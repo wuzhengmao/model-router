@@ -1,5 +1,7 @@
 # model-router 设计文档（M1 ～ M4.4）
 
+> **关于文档中的标识**：本文出现的实例名（`Demo`、`Dm`）、模型名（`model-*`、`mdl-*`）与 IP 地址（`192.0.2.x`，RFC 5737 文档专用网段）均为脱敏后的中性占位值，不对应任何真实部署。原始实测记录里的真实标识已替换为中性名（模型名均不长于原值），**测量数值、耗时、token 数、结论与因果分析均未改动**。
+
 > 需求以 [requirements.md](requirements.md) 为准（FR-4、§7、§8、§9）；测试用例见 [tests.md](tests.md)。
 
 ## 1. 范围
@@ -70,11 +72,11 @@ Client                                model-router                         Upstr
         "api_key": "sk-...",
         "provider": "deepseek",
         "timeout": "15s",
-        "roles": {"sonnet": "deepseek-v4-flash", "opus": "deepseek-v4-pro", "*": "deepseek-chat"},
+        "roles": {"sonnet": "model-medium", "opus": "model-large", "*": "deepseek-chat"},
         "role_names": {"sonnet": "claude-sonnet-5"},
         "model_capabilities": {
-          "deepseek-v4-flash": {"max_input_tokens": 1000000, "max_tokens": 128000, "image_input": true, "thinking": true},
-          "deepseek-v4-pro": {"max_input_tokens": 1000000, "max_tokens": 128000, "image_input": true, "thinking": true}
+          "model-medium": {"max_input_tokens": 1000000, "max_tokens": 128000, "image_input": true, "thinking": true},
+          "model-large": {"max_input_tokens": 1000000, "max_tokens": 128000, "image_input": true, "thinking": true}
         }
       }
     ]
@@ -577,7 +579,7 @@ OpenAI：`{"error":{"message","type","code"}}`；Anthropic：`{"type":"error","e
 - 先取 `X-Forwarded-For` 首段（按 `,` 切分、trim；为空或 `unknown` 视为缺失）；
 - 否则取 `r.RemoteAddr` 的 host 部分（去掉端口）；
 - 不采信 `X-Real-IP`，不做 GeoIP / 反向 DNS。
-- **容器限制**：docker bridge 网络下容器看到的来源是 docker 网关地址（如 `172.18.0.1`），不是真实客户端 IP；需要真实 IP 时用 `network_mode: host` 或前置反代透传 `X-Forwarded-For`（README 同步写明）。
+- **容器限制**：docker bridge 网络下容器看到的来源是 docker 网桥的网关地址，不是真实客户端 IP；需要真实 IP 时用 `network_mode: host` 或前置反代透传 `X-Forwarded-For`（README 同步写明）。
 
 ### 22.3 日志行
 
@@ -613,7 +615,7 @@ OpenAI：`{"error":{"message","type","code"}}`；Anthropic：`{"type":"error","e
 每请求结束打印一行，字段顺序固定：
 
 ```
-POST /v1/messages -> req_model="opus[1m]" model="mti-flash" (anthropic) client=claude-code/2.1.323 ip=172.18.0.1 total=2.82s ttft=0.71s in=31 out=300 gen=142 t/s
+POST /v1/messages -> req_model="opus[1m]" model="deepseek-chat" (anthropic) client=claude-code/2.1.323 ip=192.0.2.10 total=2.82s ttft=0.71s in=31 out=300 gen=142 t/s
 ```
 
 | 字段 | 说明 |
@@ -887,10 +889,10 @@ POST /v1/messages -> req_model="opus[1m]" model="mti-flash" (anthropic) client=c
 
 第三轮补充决策：
 
-- **D-M9-25 X6 的“文本长度估算”前提与实现不符**：`sseState.tokens` 实际来自 usage（`usage.output_tokens` / `usage.completion_tokens`，见 §27.2 与 `design §24.2`），不是按文本长度估算。按 X6 规定的 before/after 差分实现后，若上游只在末尾 `message_delta` 上报 usage（MTI 的真实行为），则 `deltaTokens` 呈现「除末块外为 0」：`Σ deltaTokens == end.outTokens` 仍精确成立，但无法把 token 分摊到中间块。若要真正的逐块增量，需要改变 `sseState.tokens` 语义（会破坏 §23 日志的 usage 口径）或新增文本估算（超出 X6 决策），本轮未自行推断。**结论**：`Σ deltaTokens == end.outTokens` 仍精确成立，块高度缩放因此退化为「末块最高、其余等高」，对应验收数据见 `.claude-runs/m9-monitor3/acceptance-measurements.json` 的 `deltas` 数组（20 块为 0、末块 40，`deltaSum=40 == outTokens=40`，块高 6.39px 与 16px）。
+- **D-M9-25 X6 的“文本长度估算”前提与实现不符**：`sseState.tokens` 实际来自 usage（`usage.output_tokens` / `usage.completion_tokens`，见 §27.2 与 `design §24.2`），不是按文本长度估算。按 X6 规定的 before/after 差分实现后，若上游只在末尾 `message_delta` 上报 usage（Demo 的真实行为），则 `deltaTokens` 呈现「除末块外为 0」：`Σ deltaTokens == end.outTokens` 仍精确成立，但无法把 token 分摊到中间块。若要真正的逐块增量，需要改变 `sseState.tokens` 语义（会破坏 §23 日志的 usage 口径）或新增文本估算（超出 X6 决策），本轮未自行推断。**结论**：`Σ deltaTokens == end.outTokens` 仍精确成立，块高度缩放因此退化为「末块最高、其余等高」，对应验收数据见 `.claude-runs/m9-monitor3/acceptance-measurements.json` 的 `deltas` 数组（20 块为 0、末块 40，`deltaSum=40 == outTokens=40`，块高 6.39px 与 16px）。
 - **D-M9-26 S=1 的刻度下限**：X4 要求“至少 3 个刻度（含两端）”且刻度必须落在整数秒；当 `S=1` 时整数秒序列只能是 `0s,1s`（2 个）。实现按步长规则输出 `0s,1s`，不引入小数刻度；该冲突已记录。
 - **D-M9-27 超过 1200s 的步长**：X4 的步长表最大为 300s，`S>1200` 时不存在使 `S/step ≤ 4` 的候选；实现退化为 `ceil(S/4)` 秒步长以保持 ≤5 格，避免刻度挤在一起。
-- **D-M9-28 X7 阈值口径与 C11 的边界**：X7 写“当前可见块里的最大 deltaTokens 与 8 的较大者”，C11 又要求“deltaTokens ≥ 8 的块高度等于行高”。当某行最大值 > 8 时，二者不可能对所有块同时成立。实现按**行内**最大 Δ 计算阈值（X7 的实测样本即单个请求的块序列），使每行的最大块顶满；真实 MTI 流中每行通常只有末块一个非零 Δ，因此 C11 的“≥8 的块等于行高”在该块上成立。
+- **D-M9-28 X7 阈值口径与 C11 的边界**：X7 写“当前可见块里的最大 deltaTokens 与 8 的较大者”，C11 又要求“deltaTokens ≥ 8 的块高度等于行高”。当某行最大值 > 8 时，二者不可能对所有块同时成立。实现按**行内**最大 Δ 计算阈值（X7 的实测样本即单个请求的块序列），使每行的最大块顶满；真实 Demo 流中每行通常只有末块一个非零 Δ，因此 C11 的“≥8 的块等于行高”在该块上成立。
 - **D-M9-29 C3 的“整行宽度”**：X1 规定零 trunk 已结束行的等待段覆盖 `durationMs`，X3 又把量程补齐到整数秒。因此等待段相对轨道宽度为 `durationMs/displaySpan`，只有 `durationMs` 恰好等于 `displaySpan`（例如 3000ms 对 3s 量程）时才是 100%。验收中同时报告真实失败行的 `waitPct == durationPct` 与受控 3000ms 行的 100%。
 
 ## 28. 管理界面第四轮后端（M10，§24.7 D4/D6/D7/D9/D10）
@@ -938,8 +940,8 @@ JSON 形状：
   "ttft": {"p50": 132.0, "p95": 410.0},
   "duration": {"p50": 900.0, "p95": 2400.0},
   "inTokens": 1200, "outTokens": 3400, "avgTps": 42.1, "retries": 2,
-  "instances": [{"name":"MTI","requests":12,"percent":100.0,"success":11,"failed":1,"inTokens":1200,"outTokens":3400,"avgTtftMs":120.5,"avgTps":40.2,"degraded":false}],
-  "recentErrors": [{"ts":1700000000000,"status":502,"instName":"MTI","upstreamModel":"m","model":"sonnet","error":"…"}]
+  "instances": [{"name":"DeepSeek","requests":12,"percent":100.0,"success":11,"failed":1,"inTokens":1200,"outTokens":3400,"avgTtftMs":120.5,"avgTps":40.2,"degraded":false}],
+  "recentErrors": [{"ts":1700000000000,"status":502,"instName":"DeepSeek","upstreamModel":"m","model":"sonnet","error":"…"}]
 }
 ```
 
@@ -993,7 +995,7 @@ JSON 形状：
 
 ### 29.1 后端：`contentDeltas`
 
-- `sseState` 新增 `contentDeltas int`：`processLine` 解析出 `"type":"content_block_delta"` 时 +1。它统计 SSE 事件行数，不依赖上游 `usage`，因此 MTI/DeepSeek 只在流末上报 usage 也能逐块反映“本块是否含真实增量内容”。
+- `sseState` 新增 `contentDeltas int`：`processLine` 解析出 `"type":"content_block_delta"` 时 +1。它统计 SSE 事件行数，不依赖上游 `usage`，因此 Demo/DeepSeek 只在流末上报 usage 也能逐块反映“本块是否含真实增量内容”。
 - `copySSE` 与 `tokens` 差分同构：`before := outcome.state.contentDeltas` → `feed(buf[:n])` → 本块 `contentDeltas = after - before`；`parse=false`（无法解码的 gzip 流）时保持 0。
 - `monitorChunkEvent` 新增 `contentDeltas`（int）；`requestMonitor.chunk(...)` 增加对应入参。
 - `deltaTokens` / `cumTokens` / `tokensKnown` 字段与口径完全不变（§23 日志仍按 usage）；新增字段只增不减。
@@ -1086,7 +1088,7 @@ body.monitor-mode main { flex: 1 1 auto; min-height: 0; display: flex; flex-dire
 - **D-M10-27 OpenAI 旧式 `delta.function_call`**：Z5 只列 `tool_calls[].function.arguments`，旧式 `function_call.arguments` 未纳入判据；未自行扩展。
 - **D-M10-28 非字符串 delta**：`content`/`reasoning_content` 为 JSON null 时解码为空串（不计）；若为对象等非字符串类型，整条事件解析失败而跳过，与现有解析容错一致。
 - **D-M10-29 Z5b 的观测边界**：判据按 SSE **事件**定义。真实上游可能把若干内容事件与 `finish_reason` / `[DONE]` 合并在同一次 TCP 写里，此时该 trunk 的 `contentDeltas` 为正（内容事件仍然正确计数）。验收用「Σ 块 contentDeltas == 原始 SSE 内容事件数」证明边界事件未额外计数；单测 `TestContentDeltasOpenAICriteria` / `TestChunkEventContentDeltasOpenAIOverWS` 逐事件覆盖 `role`/`finish_reason`/`[DONE]` 为 0。
-- **D-M10-30 真实 OpenAI 验收模型**：按要求以 `POST /v1/chat/completions` 验证，但样本 body 里的 `claude-sonnet-5` 在本环境上游没有 OpenAI 通道（503 `model_not_found`），因此改用已配置的 `mti-pro` 获取真实流；协议与判据不变。
+- **D-M10-30 真实 OpenAI 验收模型**：按要求以 `POST /v1/chat/completions` 验证，但样本 body 里的 `claude-sonnet-5` 在本环境上游没有 OpenAI 通道（503 `model_not_found`），因此改用已配置的 `mdl-pro` 获取真实流；协议与判据不变。
 
 ## 31. 第七轮：OpenAI 模型语义、统计落盘、数值可读化（§24.10 A/B/C）
 
@@ -1109,8 +1111,8 @@ body.monitor-mode main { flex: 1 1 auto; min-height: 0; display: flex; flex-dire
   "inTokens": 1200, "outTokens": 3400,
   "genOutTokens": 3000, "genMs": 71000,
   "retries": 2,
-  "instances": [{"name":"MTI","requests":12,"success":11,"failed":1,"inTokens":1200,"outTokens":3400,"ttftCount":12,"ttftSumMs":1440,"genOutTokens":3000,"genMs":71000}],
-  "recentErrors": [{"ts":1700000000000,"status":502,"instName":"MTI","upstreamModel":"m","model":"sonnet","error":"…"}]
+  "instances": [{"name":"DeepSeek","requests":12,"success":11,"failed":1,"inTokens":1200,"outTokens":3400,"ttftCount":12,"ttftSumMs":1440,"genOutTokens":3000,"genMs":71000}],
+  "recentErrors": [{"ts":1700000000000,"status":502,"instName":"DeepSeek","upstreamModel":"m","model":"sonnet","error":"…"}]
 }
 ```
 
@@ -1739,3 +1741,69 @@ body.json-mode main { flex: 1 1 auto; min-height: 0; display: flex; flex-directi
 - **未覆盖**：2xx 但不是 SSE 的响应按「零事件 EOF」判失败，符合 M178 的流式前提，但没有额外提示内容类型不符。
 - **未覆盖**：usage 是 best-effort——上游完全不返回 usage 时（部分 OpenAI 兼容实现不会在流末尾发送 usage chunk），测试仍按 M178 判成功，但 token 统计保持 0。
 - **未覆盖**：项目没有浏览器自动化测试，M15gy 的列位置、跳转、按钮禁用与 TEST 标记由静态 HTML 契约断言覆盖。
+
+## 51. 第三十轮：实例级会话粘性与上游缓存观测（§24.33 M187–M198）
+
+### 51.1 会话标识与记忆（M187/M189）
+
+- `config.Instance` 新增可选布尔 `sticky`（`json:"sticky,omitempty"`，缺省 `false`）；`NewWithOptions` 把它复制到 `instanceRuntime.sticky`。旧配置不写该字段时行为与 0.1.8 完全一致（M197）；`Instances.UnmarshalJSON` 的 `DisallowUnknownFields` 因此也接受该字段。
+- `requestSession(r, body)` 按两级来源取会话标识：① 请求头 `x-deepseek-harness-session-id`（去空白后非空即用）；② 请求体 `metadata.user_id` 内嵌 JSON 的 `session_id`，直接复用 §24.26 M116 的 `sessionHash`。两级来源都对标识做 sha256 并取前 4 字节，输出 8 位小写 hex，因此日志里不会出现客户端标识原文；`src` 分别记为 `header` / `metadata`，都没有时为 `"none"`，此时既不查询也不写入记忆（M15he）。
+- 记忆是 `Handler.sessions`（`sessionMemory`）：进程内 `map[sessionKey]sessionMemoryEntry`，`sync.Mutex` 保护；`sessionKey` 为 `{proto, session}`，同一标识在 OpenAI 与 Anthropic 下互不影响（M189）。
+- TTL 30 分钟，自条目最后一次更新起算；`lookup` 读到过期条目时删除并按 miss 处理。条目上限 2048：写入新会话且已达上限时先清理过期条目，仍满则淘汰 `updated` 最早的条目。
+- 只有成功请求写记忆：`tryCandidate` 的三个成功出口（空流按成功提交、流正常结束、非流式正常结束）在 `h.recordSuccess` 之后调用 `h.rememberSession`；失败候选、慢流/空闲/截断等已提交但判定失败的路径都不写，也不改既有条目。
+- 记忆写入独立于 `recordSuccess`：后者在锁定协议下跳过熔断记账，而锁定期间的成功仍应记住实例，解锁后立即受益。写记忆不触碰任何熔断/配额状态。
+- 因为记忆只记录成功实例，M192 自然成立：会话上次成功落在 `sticky=false` 的实例时记忆照常写入，只是下次不提升它；免费实例恢复后配置顺序重新生效。
+
+### 51.2 弱粘性选路与 route 日志（M190–M194）
+
+- 插入点在 `serveChain` 的「首轮 `attempts` 构造完毕」与「`plan := attempts`」之间。`lockedMode` 或 `allExhausted` 时只查询记忆用于日志、不做提升：锁定实例恒排第一（M193），全耗尽时没有候选可提升。
+- `promoteSticky(attempts, name)` 在 `attempts` 中按实例名找到记忆实例；仅当该实例 `sticky=true`、`!isOpen()`、`!isExhausted()` 时把它移到下标 0，其余候选保持相对顺序。条件不满足时返回 false 且 `attempts` 原样不动，因此失败换下一个、§24.21 补漏、熔断计数、锁定转交、非 2xx 分类与超时语义全部沿用原逻辑（M15hm）。
+- 不切回（M191）与跨到非 sticky 不提升（M192）都由「记忆随成功更新」+「提升前检查 sticky」直接得出，没有额外的方向或配置顺序判断。
+- 每个 `src != "none"` 的请求打印一行 `route session=<8hex> src=<header|metadata> sticky=<hit:实例|miss|off> pin=<none|实例名> order=<实例1,实例2,...>`。`order` 是提升后的首轮 `attempts`（不含 §24.21 补漏轮），实例名用 `,` 分隔；记忆未命中为 `miss`，命中但被 sticky/open/exhausted/锁定/不在候选链中拒绝为 `off`，实际提升（或本就在首位且条件满足）为 `hit:<实例名>`。`pin` 字段由 §24.35 M220 新增，语义见 §52。
+
+### 51.3 上游缓存观测（M195/M196）
+
+- `attemptMetrics` 新增 `cacheRead`/`cacheCreate`/`hasCache`，只用于成功日志。`sseUsage` 新增 `prompt_cache_hit_tokens`/`prompt_cache_miss_tokens`；`cacheCounters()` 把 Anthropic 的 `cache_read_input_tokens`/`cache_creation_input_tokens` 与 OpenAI 兼容的 hit/miss 统一成 read/create 两组，并按字段分别报告是否存在。
+- 流式：`sseState.observeCache` 在 `message_start.message.usage` 与 `message_delta.usage`（以及 OpenAI chunk 的 `usage`）上逐字段覆盖，后到者优先；只带一个计数的帧不会清掉另一个计数。非流式：`parseUsage` 从顶层 `usage` 取同一组字段。`tryCandidate` 把 `sseOutcome.state` / `usageTokens` 的缓存值复制进 `attemptMetrics`。
+- `logRequest` 的完整成功行（带 `↑in ↓out` 的那支，D3）在 token 段之后追加 `cache=read=<n> create=<n>`；完全没有缓存字段时追加 `cache=-`；只有一项时另一项为 0。缺 usage 的 D2 行不追加。
+- 这些数字只存在于 `attemptMetrics`，不参与 `stats.finish`、`/api/stats`、WS 事件与 `inTokens`/`outTokens` 口径（M196）。Anthropic 输入 token 仍按 §24.15 M17 把 cache 两项计入总量，这是既有口径，不是缓存观测新增的。
+
+### 51.4 配置页与决策
+
+- `internal/web/index.html` 的 `newInstance` 增加 `sticky: false`，`normalizeInstance` 读取 `raw.sticky === true`，`buildConfigWithoutFallback` 在 `inst.sticky === true` 时写回 `item.sticky`，实例卡片新增「会话粘连（sticky）」勾选框。配置页保存不再静默关闭该功能（M15hq）。
+- **D-M31-1 记忆键用 8 位短哈希**：日志与记忆共用同一个 8 位 hex，避免把客户端会话 id 写进日志；32 位空间理论上可能碰撞，但弱粘性下最坏结果是两个会话共享一次提升，不影响正确性。
+- **D-M31-2 记忆按协议隔离**：同一 `session_id` 在两种协议下是两条独立条目，避免 OpenAI 与 Anthropic 的缓存域互相污染。
+- **D-M31-3 首轮日志只覆盖首轮**：`order` 只反映首轮 `attempts`；§24.21 补漏轮不进入 `order`，与「粘性只影响首次尝试次序」的口径一致。
+- **未覆盖**：会话记忆不落盘，进程重启或热重载（`reload` 经 `buildState` 重建 Handler）后清零，每个活跃会话首次请求各 miss 一次；多副本部署时各副本各自记忆。上下文压缩后的第一次请求本身不会命中缓存，粘性只保证之后的请求回到同一上游。
+
+## 52. 第三十一轮：会话级路由锁定（§24.35 M211–M222）
+
+### 52.1 请求头与拒绝口径（M212–M215）
+
+- `internal/proxy/sticky.go` 新增私有头常量 `pinHeader = "x-model-router-pin"` 与 `requestPin(r)`：用 `Header.Values` 取第一项并 `TrimSpace`，同时返回 `present`，以区分「没带头」（自动路由）与「带了空值」（M214 的客户端错误）。
+- `serveChain` 在 `lockedMode` 判定之后、候选链构造之前处理 pin，并且只在未全局锁定时校验。`findInstanceByName(insts, pin)` 只在本次协议的实例列表（`h.byProtocol[proto]`）内查找（M213）；空/纯空白或找不到 → `writeProtocolError(..., 400, "invalid pinned instance")`。`pinUnavailableReason` 复用 `displayState()`（配额优先于熔断）：`exhausted` → `quota exhausted`、`open` → `breaker open`，返回 503 `pinned instance unavailable: <实例名> (<原因>)`，不发起上游请求、不等待恢复（M215）。
+- 两类拒绝都在 `trackRequest` 之前返回，因此不进入 WS 事件与 `/api/stats`，也不触发熔断计数。这与「请求体读取失败」等入口级 400 一致；M222 只要求不扩事件/统计字段，未要求把 pin 拒绝计入请求统计。
+- 全局锁定时完全跳过上述校验：pin 为空或指向不存在的实例也不改变锁定链，只把去空白后的值写入 route 日志（空值记 `none`）。这是 M217「lockedMode 行为完全不变」的直接实现。
+
+### 52.2 候选链、熔断与粘性（M216/M218/M219）
+
+- pin 命中且可用时，`pinnedCand = mappedCandidate(proto, inst, body)`，与 `lockedCandidate` 同款：能解析角色/模型则使用该实例自己的映射，解析不出则保留客户端模型。`chain` 与首轮 `attempts` 都只含这一个候选；`plan` 的 §24.21 补漏分支以 `pinnedCand == nil` 为条件，因此 pin 请求无补漏、无降级、无 all-open 兜底。
+- 单候选失败沿用既有收尾：上游非 2xx 由 `lastUpstream` 分支原样转发；连接/响应头/读流类失败走既有 502 `upstream request failed`（M216）。
+- pin 不使用 `lockedExempt`：`tryCandidate` 的 `lockedExempt=false`，实例自己的 `timeout`、流式空闲/首包/吞吐判定与 `recordFailure`/`recordSuccess` 全部照旧（M219）。只有全局锁定候选继续按 §24.25 豁免。
+- 粘性块不增加 pin 专用分支：pin 链只有一个候选，`promoteSticky` 最多把它留在原位；记忆命中且实例 `sticky=true` 时日志为 `hit:<pin>`，否则 `off`/`miss`。成功出口照常 `rememberSession`，因此解除 pin 后同一会话可命中原 pin 实例（M218）。
+- 全局锁定时 `lockedMode` 的链构造、补漏、锁定转交与熔断豁免全部按原实现运行，pin 只影响日志字段（M217）。
+
+### 52.3 route 日志与上游头（M220/M221）
+
+- `logRouteSession` 增加 `pin` 参数，格式为 `route session=<8hex> src=<header|metadata> sticky=<...> pin=<none|实例名> order=<...>`。`pin` 取去空白后的请求头；没带头，或全局锁定时带空值 → `none`；全局锁定时带非空值仍按原值记录（即使实例不存在）。pin 生效请求的 `order` 恒为单元素。
+- `tryCandidate` 在 `copyHeader`/`removeHopByHop` 之后显式 `Del(pinHeader)` 与 `Del(sessionHeader)`：两个头都只在客户端↔网关之间使用。后者是 M221 一并修正的存量泄漏——此前 `x-deepseek-harness-session-id` 会被原样转发给第三方上游。该删除对所有请求生效，不限于带 pin 的请求；其余 hop-by-hop、认证头与 `Accept-Encoding` 处理不变。
+- route 行仍只在 `sessionSrc != "none"` 时打印（§24.33 M194）。因此不带会话标识的 pin 请求能正常钉住实例，但没有 route 行；消费者可从监控事件的 `instName` 看到落点（M222）。
+
+### 52.4 决策与未覆盖
+
+- **D-M32-1 pin 校验放在 `serveChain` 而非 `ServeHTTP`**：校验需要该协议的实例集与 `lockedMode`；`ServeHTTP` 只有协议和 body，且 M217 要求先判断全局锁。
+- **D-M32-2 pin 拒绝不计入业务统计**：M222 只要求不扩字段，未要求拒绝进入 `/api/stats`；与入口级 400 一致，在 `trackRequest` 之前返回。若未来需要 pin 拒绝率，应显式新增统计口径，不能复用普通请求失败。
+- **D-M32-3 同时 open 与 exhausted 时 reason 取 `quota exhausted`**：与 `displayState()` 的既有优先级（配额优先于熔断）一致，避免同一实例因检查顺序不同报出不同原因。
+- **D-M32-4 空 pin 在全局锁定下不报 400**：M217 要求 `lockedMode` 行为完全不变；pin 仅被记录，去空白后为空时日志记 `none`。
+- **未覆盖**：pin 只按请求头生效，不写入会话记忆；客户端忘带头即回到自动路由（§24.35.3 已知限制）。
+- **未覆盖**：pin 请求自身不带会话标识时没有 `route` 行；这是既有 M194 口径，未为本条扩大日志条件。

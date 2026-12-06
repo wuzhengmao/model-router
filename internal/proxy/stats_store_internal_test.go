@@ -30,7 +30,7 @@ func persistenceTestConfig(name string) *config.Config {
 // recordStat simulates one finished AI request directly on the aggregator.
 func recordStat(hub *monitorHub, proto protocol, instName string, status int, err error, inTokens, outTokens int, retry bool) {
 	req := httptest.NewRequest("POST", "/v1/messages", nil)
-	tracker := hub.trackRequest(req, proto, "model-x")
+	tracker := hub.trackRequest(req, proto, "model-x", "")
 	tracker.begin(&candidate{inst: &instanceRuntime{name: instName}, model: "upstream-x"})
 	if retry {
 		tracker.retry(&candidate{inst: &instanceRuntime{name: instName}, model: "upstream-x"}, retryReasonError)

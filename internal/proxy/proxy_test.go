@@ -664,12 +664,12 @@ func TestRouteByRoles(t *testing.T) {
 		pro, proCaptured, proCalls := newBackend(t, http.StatusOK, nil, `{"backend":"pro"}`)
 		proxyServer := newProxy(t, serviceToken,
 			anthropicInstance(flash.URL, "flash-key", map[string]string{
-				"sonnet": "deepseek-v4-flash",
-				"haiku":  "deepseek-v4-flash",
+				"sonnet": "model-medium",
+				"haiku":  "model-medium",
 			}),
 			anthropicInstance(pro.URL, "pro-key", map[string]string{
-				"opus":  "deepseek-v4-pro",
-				"fable": "deepseek-v4-pro",
+				"opus":  "model-large",
+				"fable": "model-large",
 			}),
 		)
 		return proxyServer, flashCaptured, flashCalls, proCaptured, proCalls
@@ -681,19 +681,19 @@ func TestRouteByRoles(t *testing.T) {
 			want      string
 			wantFlash bool
 		}{
-			{"sonnet", "deepseek-v4-flash", true},
-			{"haiku", "deepseek-v4-flash", true},
-			{"claude-sonnet-5", "deepseek-v4-flash", true},
-			{"claude-sonnet-4-5-20250929", "deepseek-v4-flash", true},
-			{"opus", "deepseek-v4-pro", false},
-			{"fable", "deepseek-v4-pro", false},
-			{"claude-opus-4-1-20250805", "deepseek-v4-pro", false},
+			{"sonnet", "model-medium", true},
+			{"haiku", "model-medium", true},
+			{"claude-sonnet-5", "model-medium", true},
+			{"claude-sonnet-4-5-20250929", "model-medium", true},
+			{"opus", "model-large", false},
+			{"fable", "model-large", false},
+			{"claude-opus-4-1-20250805", "model-large", false},
 			// §17.3: the long-context marker is stripped before role matching.
-			{"opus[1m]", "deepseek-v4-pro", false},
-			{"sonnet[1m]", "deepseek-v4-flash", true},
-			{"opus[1M]", "deepseek-v4-pro", false},
-			{"claude-opus-4-5[1m]", "deepseek-v4-pro", false},
-			{"claude-sonnet-4-5-20250929[1m]", "deepseek-v4-flash", true},
+			{"opus[1m]", "model-large", false},
+			{"sonnet[1m]", "model-medium", true},
+			{"opus[1M]", "model-large", false},
+			{"claude-opus-4-5[1m]", "model-large", false},
+			{"claude-sonnet-4-5-20250929[1m]", "model-medium", true},
 		}
 		for _, tc := range cases {
 			t.Run(tc.model, func(t *testing.T) {
@@ -789,8 +789,8 @@ func TestRouteByRoles(t *testing.T) {
 
 func TestOfficialModelNameRoutesLikeRoleAndLogsRequestModel(t *testing.T) {
 	backend, captured, calls := newBackend(t, http.StatusOK, nil, `{"backend":"flash"}`)
-	instance := anthropicInstance(backend.URL, "key", map[string]string{"sonnet": "deepseek-v4-flash"})
-	instance.Name = "MTI"
+	instance := anthropicInstance(backend.URL, "key", map[string]string{"sonnet": "model-medium"})
+	instance.Name = "Demo"
 	proxyServer := newProxy(t, serviceToken, instance)
 	logs := captureLogs(t)
 
@@ -805,10 +805,10 @@ func TestOfficialModelNameRoutesLikeRoleAndLogsRequestModel(t *testing.T) {
 	if calls() != 2 {
 		t.Errorf("backend calls = %d, want 2", calls())
 	}
-	assertModelRewritten(t, `{"model":"claude-sonnet-5","messages":[]}`, captured().body, "deepseek-v4-flash")
+	assertModelRewritten(t, `{"model":"claude-sonnet-5","messages":[]}`, captured().body, "model-medium")
 
-	waitForLog(t, logs, "MTI/deepseek-v4-flash (sonnet)")
-	waitForLog(t, logs, "MTI/deepseek-v4-flash (claude-sonnet-5)")
+	waitForLog(t, logs, "Demo/model-medium (sonnet)")
+	waitForLog(t, logs, "Demo/model-medium (claude-sonnet-5)")
 }
 
 func TestRouteWildcardFallback(t *testing.T) {
@@ -1309,8 +1309,8 @@ func TestModelsOpenAICapabilities(t *testing.T) {
 // /v1/messages share auth, routing, upstream target and log format.
 func TestAnthropicMessagesPathAlias(t *testing.T) {
 	backend, captured, calls := newBackend(t, http.StatusOK, nil, `{"id":"msg_1","type":"message"}`)
-	instance := anthropicInstance(backend.URL, "upstream-key", map[string]string{"sonnet": "mti-pro"})
-	instance.Name = "MTI"
+	instance := anthropicInstance(backend.URL, "upstream-key", map[string]string{"sonnet": "mdl-pro"})
+	instance.Name = "Demo"
 	proxyServer := newProxy(t, serviceToken, instance)
 	logs := captureLogs(t)
 
@@ -1344,7 +1344,7 @@ func TestAnthropicMessagesPathAlias(t *testing.T) {
 			if auth := got.header.Get("Authorization"); auth != "" {
 				t.Errorf("upstream Authorization = %q, want removed", auth)
 			}
-			assertModelRewritten(t, body, got.body, "mti-pro")
+			assertModelRewritten(t, body, got.body, "mdl-pro")
 		})
 	}
 	if calls() != int32(len(cases)) {
@@ -1352,14 +1352,14 @@ func TestAnthropicMessagesPathAlias(t *testing.T) {
 	}
 
 	for _, path := range []string{"/v1/messages", "/anthropic/v1/messages"} {
-		line := logLineContaining(t, logs(), "POST "+path+" -> MTI/mti-pro (sonnet)")
+		line := logLineContaining(t, logs(), "POST "+path+" -> Demo/mdl-pro (sonnet)")
 		if line == "" {
 			t.Errorf("no request log line for %s in %q", path, logs())
 			continue
 		}
 		// §23: this request did reach a route, so the model segment stays,
 		// but a response without usage omits the token segment entirely.
-		for _, field := range []string{" -> MTI/mti-pro (sonnet) in ", " from "} {
+		for _, field := range []string{" -> Demo/mdl-pro (sonnet) in ", " from "} {
 			if !strings.Contains(line, field) {
 				t.Errorf("log line for %s is missing %q: %s", path, field, line)
 			}
@@ -1502,13 +1502,13 @@ func TestModelsAnthropic(t *testing.T) {
 
 func TestModelsAnthropicCapabilities(t *testing.T) {
 	first := anthropicInstance("https://anthropic-a.example", "key-a", map[string]string{
-		"sonnet": "mti-pro",
-		"opus":   "mti-flash",
-		"fable":  "mti-unknown",
-		"haiku":  "mti-zero",
+		"sonnet": "mdl-pro",
+		"opus":   "mdl-flash",
+		"fable":  "mdl-unknown",
+		"haiku":  "mdl-zero",
 	})
 	first.ModelCapabilities = map[string]config.ModelCapability{
-		"mti-pro": {
+		"mdl-pro": {
 			MaxInputTokens:    1000000,
 			MaxTokens:         128000,
 			ImageInput:        boolPtr(true),
@@ -1518,12 +1518,12 @@ func TestModelsAnthropicCapabilities(t *testing.T) {
 		},
 	}
 	second := anthropicInstance("https://anthropic-b.example", "key-b", map[string]string{
-		"sonnet": "mti-pro",
+		"sonnet": "mdl-pro",
 	})
 	second.ModelCapabilities = map[string]config.ModelCapability{
-		"mti-pro":   {MaxInputTokens: 1},
-		"mti-flash": {ImageInput: boolPtr(true)},
-		"mti-zero":  {},
+		"mdl-pro":   {MaxInputTokens: 1},
+		"mdl-flash": {ImageInput: boolPtr(true)},
+		"mdl-zero":  {},
 	}
 	proxyServer := newProxy(t, serviceToken, first, second)
 
@@ -1600,11 +1600,11 @@ func TestModelsAnthropicRoleNamesFromConfig(t *testing.T) {
 			"anthropic": [{
 				"base_url": "https://anthropic.example",
 				"api_key": "k",
-				"roles": {"sonnet": "mti-pro", "opus": "mti-flash"},
+				"roles": {"sonnet": "mdl-pro", "opus": "mdl-flash"},
 				"role_names": {"Sonnet": "claude-sonnet-6", "opus": "claude-opus-5"},
 				"model_capabilities": {
-					"mti-pro": {"max_input_tokens": 200000, "max_tokens": 64000, "image_input": true},
-					"mti-flash": {"image_input": false}
+					"mdl-pro": {"max_input_tokens": 200000, "max_tokens": 64000, "image_input": true},
+					"mdl-flash": {"image_input": false}
 				}
 			}]
 		}
@@ -2697,11 +2697,11 @@ func TestProbeModelsCapabilities(t *testing.T) {
 
 	t.Run("adopts DeepSeek-style metadata aliases", func(t *testing.T) {
 		upstream, _, _ := newBackend(t, http.StatusOK, nil, `{"object":"list","data":[
-			{"id":"deepseek-flash","name":"DeepSeek-V4.1-Flash","context_window":1048576,
+			{"id":"model-small","name":"Model-Small","context_window":1048576,
 			 "max_output_tokens":393216,"input_modalities":["text","image"],"output_modalities":["text"],
 			 "effort":{"supported_levels":["low","high","max"],"default_level":"high"},
 			 "api_capabilities":{"anthropic_messages":{"system_prompt_update":"in-history","tool_update":"addition-only"}}},
-			{"id":"deepseek-v4-pro","name":"DeepSeek-V4-Pro","context_window":1048576,
+			{"id":"model-large","name":"Model-Large","context_window":1048576,
 			 "max_output_tokens":393216,"input_modalities":["text"],"output_modalities":["text"]}
 		]}`)
 		resp := sendBasic(t, http.MethodPost, server.URL+"/api/probe/models",
@@ -2716,18 +2716,18 @@ func TestProbeModelsCapabilities(t *testing.T) {
 		if err := json.Unmarshal([]byte(readBody(t, resp)), &result); err != nil {
 			t.Fatalf("response is not JSON: %v", err)
 		}
-		if want := []string{"deepseek-flash", "deepseek-v4-pro"}; !reflect.DeepEqual(result.Models, want) {
+		if want := []string{"model-small", "model-large"}; !reflect.DeepEqual(result.Models, want) {
 			t.Errorf("models = %v, want %v", result.Models, want)
 		}
 		want := map[string]config.ModelCapability{
-			"deepseek-flash": {
+			"model-small": {
 				MaxInputTokens: 1048576,
 				MaxTokens:      393216,
 				ImageInput:     boolPtr(true),
 				PDFInput:       boolPtr(false),
 				Thinking:       boolPtr(true),
 			},
-			"deepseek-v4-pro": {
+			"model-large": {
 				MaxInputTokens: 1048576,
 				MaxTokens:      393216,
 				ImageInput:     boolPtr(false),
@@ -2813,9 +2813,9 @@ func TestProbeModelsCapabilities(t *testing.T) {
 		}
 	})
 
-	t.Run("MTI entry without metadata omits capabilities", func(t *testing.T) {
+	t.Run("Demo entry without metadata omits capabilities", func(t *testing.T) {
 		upstream, _, _ := newBackend(t, http.StatusOK, nil, `{"data":[
-			{"id":"mti-pro","object":"model","created":1626777600,"owned_by":"deepseek",
+			{"id":"mdl-pro","object":"model","created":1626777600,"owned_by":"deepseek",
 			 "supported_endpoint_types":["openai"]}
 		]}`)
 		resp := sendBasic(t, http.MethodPost, server.URL+"/api/probe/models",
@@ -2824,7 +2824,7 @@ func TestProbeModelsCapabilities(t *testing.T) {
 			t.Fatalf("status = %d, want 200", resp.StatusCode)
 		}
 		body := readBody(t, resp)
-		if !strings.Contains(body, `"models":["mti-pro"]`) {
+		if !strings.Contains(body, `"models":["mdl-pro"]`) {
 			t.Errorf("body = %q, want models returned", body)
 		}
 		if strings.Contains(body, "capabilities") {
@@ -2914,8 +2914,8 @@ func assertInOrder(t *testing.T, line string, fields []string) {
 func TestRequestLogFormat(t *testing.T) {
 	backend, _, _ := newBackend(t, http.StatusOK, nil,
 		`{"id":"msg_1","usage":{"input_tokens":31,"output_tokens":300},"content":[]}`)
-	instance := anthropicInstance(backend.URL, anthropicKey, map[string]string{"opus": "deepseek-v4-pro"})
-	instance.Name = "MTI"
+	instance := anthropicInstance(backend.URL, anthropicKey, map[string]string{"opus": "model-large"})
+	instance.Name = "Demo"
 	proxyServer := newProxy(t, serviceToken, instance)
 	logs := captureLogs(t)
 
@@ -2931,7 +2931,7 @@ func TestRequestLogFormat(t *testing.T) {
 
 	line := requestLogLine(t, waitForLog(t, logs, " -> "))
 	for _, want := range []string{
-		"POST /v1/messages -> MTI/deepseek-v4-pro (opus[1m])",
+		"POST /v1/messages -> Demo/model-large (opus[1m])",
 		" in ", "s ↑31 ↓300", " from 203.0.113.9 claude-code/2.1.323",
 	} {
 		if !strings.Contains(line, want) {
@@ -2942,7 +2942,7 @@ func TestRequestLogFormat(t *testing.T) {
 		t.Errorf("gen segment must be omitted below the §17.4 sample threshold: %s", line)
 	}
 	assertInOrder(t, line, []string{
-		" -> ", "/deepseek-v4-pro (opus[1m])", " in ", "↑31", "↓300", "from ",
+		" -> ", "/model-large (opus[1m])", " in ", "↑31", "↓300", "from ",
 	})
 }
 
@@ -2953,7 +2953,7 @@ func TestRequestLogFormat(t *testing.T) {
 func TestNonAICallOmitsTokenSegment(t *testing.T) {
 	backend, _, _ := newBackend(t, http.StatusOK, nil, `{"ok":true}`)
 	instance := anthropicInstance(backend.URL, anthropicKey, map[string]string{"sonnet": "model-a"})
-	instance.Name = "MTI"
+	instance.Name = "Demo"
 	proxyServer := newProxy(t, serviceToken, instance)
 	logs := captureLogs(t)
 

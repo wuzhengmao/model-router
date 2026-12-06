@@ -40,7 +40,7 @@ data: {"type":"message_stop"}
 `,
 	}
 	backend := monitorSSEBackend(t, chunks)
-	server, _ := newAdminServer(t, monitorAnthropicConfig(backend.URL, "MTI"))
+	server, _ := newAdminServer(t, monitorAnthropicConfig(backend.URL, "Demo"))
 
 	client, resp := dialMonitor(t, server.URL, monitorAdminQuery(), nil)
 	if resp.StatusCode != http.StatusSwitchingProtocols {

@@ -984,7 +984,7 @@ func TestBalanceStatsMiniMaxPlan(t *testing.T) {
 			BaseURL:  "http://127.0.0.1:1",
 			APIKey:   "sk-test",
 			Timeout:  config.Duration(2 * time.Second),
-			Models:   []string{"MiniMax-M3"},
+			Models:   []string{"model-beta"},
 			Balance: &config.Balance{
 				Kind:     config.BalanceKindMiniMaxPlan,
 				URL:      backend.server.URL,

@@ -1,5 +1,7 @@
 # 需求 §24：admin 实时请求监控（M9）
 
+> **关于文档中的标识**：本文出现的实例名（`Demo`、`Dm`）、模型名（`model-*`、`mdl-*`）与 IP 地址（`192.0.2.x`，RFC 5737 文档专用网段）均为脱敏后的中性占位值，不对应任何真实部署。原始实测记录里的真实标识已替换为中性名（模型名均不长于原值），**测量数值、耗时、token 数、结论与因果分析均未改动**。
+
 > 版本：0.1.3（dev）｜状态：待实现｜作者：主代理（产品经理）
 
 ## 24.1 背景与目标
@@ -280,7 +282,7 @@
 **D3 新增「客户端」列（来源 IP + 客户端/UA 两层合并）**
 
 - 表格新增一列，位置在「方法/路径」之后、「请求模型 / 实例·上游」之前：
-  - 上层（12px）：**来源 IP**（如 `172.18.0.1`）
+  - 上层（12px）：**来源 IP**（如 `192.0.2.10`）
   - 下层（11px，灰）：**客户端标识**——从 `User-Agent` 解析出 `名称/主.次`，**去掉 patch 与之后的版本号**。
 - UA 解析规则（🔒 按下表，首个匹配生效）：
 
@@ -484,7 +486,7 @@
 
 **Y6 「含新 token」重新定义：从 token 数改为 SSE 内容类型（回答「绿色块到底是啥意思、为什么看不到」）**
 
-- **问题根因**：当前绿色的判据是 `deltaTokens > 0`，而 `sseState.tokens` 只从上游 `usage.output_tokens` / `completion_tokens` 取值，MTI 与 DeepSeek 都**只在流末 `message_delta` 上报**，所以除最后一个块外 `deltaTokens` 恒为 0 —— 绿块几乎永远不出现，且即使出现也是"末块"而不是"有新内容的块"。
+- **问题根因**：当前绿色的判据是 `deltaTokens > 0`，而 `sseState.tokens` 只从上游 `usage.output_tokens` / `completion_tokens` 取值，Demo 与 DeepSeek 都**只在流末 `message_delta` 上报**，所以除最后一个块外 `deltaTokens` 恒为 0 —— 绿块几乎永远不出现，且即使出现也是"末块"而不是"有新内容的块"。
 - **新判据**：一个 chunk 内只要**包含 `content_block_delta` 事件**（即携带真实增量内容：`text_delta` / `thinking_delta` / `input_json_delta` / `signature_delta`），该块标为绿（`.tl-block.tok`）；否则为蓝。
 - 后端在 `sseState` 里新增**按块计数**的 `contentDeltas`（每条 `content_block_delta` 行 +1），`copySSE` 仍用 feed 前后差分取本块增量，输出为 `chunk` 事件的新字段 `contentDeltas`（int，未知时为 0）。
 - 该字段同时用于 tooltip：`#seq · bytes B · Δn tokens · 内容块 k · 累计 c · 距请求开始 x ms`。
@@ -583,8 +585,8 @@
 
 ### 主代理的现状核实（写规格前做的）
 
-- `/v1/models` 实测返回 6 个上游模型名（`mti-pro`、`mti-flash`、`deepseek-v4-pro`、`deepseek-v4.1-flash`、`qwen3.8-flash`、`deepseek-flash`），**没有** `claude-*`。用户判断正确。
-- `POST /v1/chat/completions` 带 `"model":"claude-sonnet-5"` → 上游返回 `503 model_not_found ... No available channel for model claude-sonnet-5 under group ...`（有 mti 味的新接口错误）。即：**OpenAI 通道不做角色名映射，直接透传请求里的 model**。
+- `/v1/models` 实测返回 6 个上游模型名（`mdl-pro`、`mdl-flash`、`model-large`、`model-large-1`、`model-alpha`、`model-small`），**没有** `claude-*`。用户判断正确。
+- `POST /v1/chat/completions` 带 `"model":"claude-sonnet-5"` → 上游返回 `503 model_not_found ... No available channel for model claude-sonnet-5 under group ...`（有 Demo 味的新接口错误）。即：**OpenAI 通道不做角色名映射，直接透传请求里的 model**。
 - `docker-compose.yml` 现有 `volumes: - ./.docker:/home/nonroot/config:rw`；`Dockerfile` 无 `VOLUME` 声明；`stats.json` 规划落 `filepath.Dir(configPath)` = `/home/nonroot/config`。
 - 统计页数字目前全部原样输出：`formatStatInteger` 直接 `String(Math.round(v))`，`formatPercentilePair` 直接拼 `ms`，token 可能是 `62147` 这种七位数。
 
@@ -605,7 +607,7 @@
 
 **A3 第七轮验收改用真实存在的上游模型名**
 
-- 后续所有 OpenAI 协议验收（含 §24.9 Z5a/Z5b）一律使用 `/v1/models` 里真实存在的模型名（当前环境用 `mti-pro`），**不得**再用 `claude-sonnet-5` 作为 OpenAI 验收样本。
+- 后续所有 OpenAI 协议验收（含 §24.9 Z5a/Z5b）一律使用 `/v1/models` 里真实存在的模型名（当前环境用 `mdl-pro`），**不得**再用 `claude-sonnet-5` 作为 OpenAI 验收样本。
 - 在 `docs/tests.md` 里为 Z5a/Z5b 补一行说明：样本模型必须取自 `/v1/models`，原样本 `claude-sonnet-5` 无效（上游 503）。
 
 ---
@@ -901,7 +903,7 @@
 
 | 路径 | 方法 | 请求体 | 行为 |
 |---|---|---|---|
-| `/api/instances/lock` | POST | `{"protocol":"openai","name":"MTI"}` | 锁定该实例；该协议其余实例状态置为「被遮蔽」。已锁定时重复调用幂等返回 200 |
+| `/api/instances/lock` | POST | `{"protocol":"openai","name":"Demo"}` | 锁定该实例；该协议其余实例状态置为「被遮蔽」。已锁定时重复调用幂等返回 200 |
 | `/api/instances/unlock` | POST | `{"protocol":"openai"}` | 解除该协议的锁定；`current` 设为被解锁的实例，其余实例清零 |
 | `/api/stats` | — | — | `instances[]` 每项新增 `protocol`、`priority`、`state`、`locked`、`degradedSince`（毫秒时间戳，未降级为 0）、`inTokens`、`outTokens`（均 `int64`，累计值，缺省为 0）、`reason` 字段；保留原有 `degraded` 布尔以兼容。`instances[]` 顺序为：按 `protocol` 分组（`openai` 在前、`anthropic` 在后），**组内按 `priority` 升序、同级按 `name` 升序** |
 
@@ -952,10 +954,10 @@
 
 实测证据（2026-11-16，`degrade_duration = 1m`、实例 `timeout = 15s`）：
 
-- `anthropic MTI/deepseek` 于 `15:42:13` 转 `open`，`MTI/aliyun` 于 `15:42:29` 转 `open`，两条均为 `reason = probe_failed`；`current` 指向健康的 `anthropic DeepSeek`。
+- `anthropic Demo/deepseek` 于 `15:42:13` 转 `open`，`Demo/aliyun` 于 `15:42:29` 转 `open`，两条均为 `reason = probe_failed`；`current` 指向健康的 `anthropic DeepSeek`。
 - 此后的两次探测都发生在**真实请求到达之后**：`15:45:41` 与 `15:45:57`（并非 1m 周期到了就发）。`15:45:41` 那次请求被探测阻塞了约 15s 才写出响应，用户看到「请求一直等探测完才显示」。
 - 两次探测都 `context deadline exceeded`（`status 0`、`durationMs 15000`），而被探测的实例上**真实流式请求是 200**（`/anthropic/v1/messages`）。原因是探测请求只带 `max_tokens: 1`、且该实例 `timeout = 15s` 被上游排队时间吃满。
-- 探测报文协议不一致：`probeChatPath(protocolAnthropic)` 返回 `/v1/messages`，但 Anthropic 请求进入本服务的路径是 `/anthropic/v1/messages`（实例 `base_url = http://10.168.4.230:30000`），导致探测走的是 OpenAI 协议路径，同一实例上「探测失败、真实请求成功」互相矛盾。
+- 探测报文协议不一致：`probeChatPath(protocolAnthropic)` 返回 `/v1/messages`，但 Anthropic 请求进入本服务的路径是 `/anthropic/v1/messages`（实例 `base_url = http://192.0.2.10:30000`），导致探测走的是 OpenAI 协议路径，同一实例上「探测失败、真实请求成功」互相矛盾。
 
 ### 24.16.2 M 组决策（承 §24.15 编号）
 
@@ -1013,7 +1015,7 @@
 
 §24.15 / §24.16 的主动探测方案在生产中失效，实测证据：
 
-1. **探测量级差四个数量级**。真实请求平均输入 12–18 万 token（`/api/stats` 实测：MTI/deepseek 513 请求 / 70,417,916 输入 token ≈ 137,266 token/条；MTI/aliyun ≈ 183,673；DeepSeek ≈ 124,620），而探测报文是 `{"model":"mti-flash","max_tokens":1,"messages":[{"role":"user","content":"ping"}]}`，仅 11 token。探测成功只证明「端口能接 POST 并回 200」，对「能否扛住一条真实请求」没有预测力。
+1. **探测量级差四个数量级**。真实请求平均输入 12–18 万 token（`/api/stats` 实测：Demo/deepseek 513 请求 / 70,417,916 输入 token ≈ 137,266 token/条；Demo/aliyun ≈ 183,673；DeepSeek ≈ 124,620），而探测报文是 `{"model":"mdl-flash","max_tokens":1,"messages":[{"role":"user","content":"ping"}]}`，仅 11 token。探测成功只证明「端口能接 POST 并回 200」，对「能否扛住一条真实请求」没有预测力。
 2. **判定只读 HTTP 状态码**（`probeSucceeded`），连「纯 thinking、无正文、`stop_reason: max_tokens` 的残废响应」都判为健康。
 3. **后果**：上游过载时探测照样秒回成功（截图实测 90–147ms），`current` 被拉回故障实例，真实请求继续超时。用户体感「探测都是成功的，但实际请求又超时」，探测失去意义。
 4. 附带缺陷：`degradedUntil` 到期后 `isOpen()` 自动变 false，实例「静默恢复」，但 `current` 没有回退逻辑，导致健康的早序实例被永久跳过（`buildChainFrom` 的 `base = start` 截断）。
@@ -1154,11 +1156,11 @@ if len(attempts) == 0 && len(chain) > 0 {
 2. **不会换实例。** 上游返回 4xx/5xx 时，客户端（如 Claude Code）看到的是错误 JSON，而不是被转发到链上下一个健康实例。
 3. **错误不可观测。** `recentErrors` 里只记录网关自己产生的 502（`error: "upstream request failed"`），上游返回的错误体不落任何日志；生产环境排查「为什么思考块 missing」这类问题时，网关日志里一条线索都没有。
 
-一次真实事故（2026-11-18，生产 10.168.4.160）暴露了这一点：客户端报 `The content[].thinking in the thinking mode must be passed back to the API`，但网关侧 `grep -c thinking` 结果为 **0**，`recentErrors` 里只有 `status: 400 / error: ""` 的空白记录，无法判断是哪个上游、因为什么拒收。
+一次真实事故（2026-11-18，生产 192.0.2.20）暴露了这一点：客户端报 `The content[].thinking in the thinking mode must be passed back to the API`，但网关侧 `grep -c thinking` 结果为 **0**，`recentErrors` 里只有 `status: 400 / error: ""` 的空白记录，无法判断是哪个上游、因为什么拒收。
 
 用户原话：
 
-> 「我在 10.168.4.160 上跑的容器，前面在降级的时候导致claude code报错，这是分析的报告，你让claude code确认下是实现层面有什么问题么？」
+> 「我在 192.0.2.20 上跑的容器，前面在降级的时候导致claude code报错，这是分析的报告，你让claude code确认下是实现层面有什么问题么？」
 
 ### 24.20.2 M 组决策
 
@@ -1331,13 +1333,13 @@ msgs=2 | 0:user[text] | 1:assistant[text,tool_use]!!tool_use_without_thinking
 
 ### 24.23.1 现状与问题
 
-2026-11-18 19:38 生产 10.168.4.160 实测到一次**卡死**：一条 `/anthropic/v1/messages` 请求耗时 **316.519s** 才结束，日志片段为
+2026-11-18 19:38 生产 192.0.2.20 实测到一次**卡死**：一条 `/anthropic/v1/messages` 请求耗时 **316.519s** 才结束，日志片段为
 
 ```
-19:33:53  candidate MTI/deepseek failed: ... timeout awaiting response headers
+19:33:53  candidate Demo/deepseek failed: ... timeout awaiting response headers
 19:38:54  candidate DeepSeek     failed: Post "https://api.deepseek.com/anthropic/v1/messages?beta=true": context canceled
-19:38:54  candidate MTI/qwen      failed: ... context canceled
-19:38:54  -> MTI/qwen/qwen3.8-flash (claude-sonnet-5) in 316.519s
+19:38:54  candidate Demo/qwen      failed: ... context canceled
+19:38:54  -> Demo/qwen/model-alpha (claude-sonnet-5) in 316.519s
 19:38:54  -> (anthropic) total=316.519s status=502 all candidates failed
 ```
 
@@ -1393,13 +1395,13 @@ type sseOutcome struct {
 日志样例（M76，固定字段顺序、`=` 分隔、空格分隔键值对）：
 
 ```
-stream MTI/qwen/qwen3.8-flash hdr=0.15s first_block=0.42s first_content=- blocks=37 pings=36 content=0 last_gap=30.0s
+stream Demo/qwen/model-alpha hdr=0.15s first_block=0.42s first_content=- blocks=37 pings=36 content=0 last_gap=30.0s
 ```
 
 日志样例（M78）：
 
 ```
-instance MTI/qwen timeout: content-idle for 15s (no content block); stream terminated
+instance Demo/qwen timeout: content-idle for 15s (no content block); stream terminated
 ```
 
 ### 24.23.4 验收
@@ -1431,14 +1433,14 @@ instance MTI/qwen timeout: content-idle for 15s (no content block); stream termi
 
 ### 24.24.1 背景与问题
 
-MTI（`10.168.4.230:30000`）在 Anthropic 协议下返回 thinking 块时，`signature` 有相当一部分是**空串 `""`**：
+Demo（`192.0.2.10:30000`）在 Anthropic 协议下返回 thinking 块时，`signature` 有相当一部分是**空串 `""`**：
 
-- `mti-flash` / `mti-pro`：返回 UUID 形态签名；
-- `deepseek-v4.1-flash` / `qwen3.8-flash`：返回**空串**。
+- `mdl-flash` / `mdl-pro`：返回 UUID 形态签名；
+- `model-large-1` / `model-alpha`：返回**空串**。
 
 SDK 与上层客户端普遍把 `signature` 当作 thinking 块的有效性凭据。空签名可能导致两种后果之一：客户端**不把该 thinking 块写入历史**，或写入后在回传时被丢弃。无论哪种，都会让接下来的请求在「要求回传 thinking 块」的上游（DeepSeek 官方在思考开启时）上 400。
 
-**注意**：本条**不声称**已证实「空签名是 400 的根因」。§24.23 已记录 dsh 走 MTI 后仍能正常降级的反例，因果链尚未闭合。本条目只做一件**独立成立**的改进：网关不应向下游输出语义不完整的字段。
+**注意**：本条**不声称**已证实「空签名是 400 的根因」。§24.23 已记录 dsh 走 Demo 后仍能正常降级的反例，因果链尚未闭合。本条目只做一件**独立成立**的改进：网关不应向下游输出语义不完整的字段。
 
 ### 24.24.2 M 组决策（承 §24.23 编号）
 
@@ -1515,7 +1517,7 @@ SDK 与上层客户端普遍把 `signature` 当作 thinking 块的有效性凭�
 | M15cu | 锁定时请求**第一步就发往锁定实例**（断言上游收到的第一个请求落在锁定实例）。 |
 | M15cv | 锁定实例成功 → 其余实例一次都不被调用。 |
 | M15cw | 解锁后：所有实例状态清零、`consecutiveFailures == 0`；锁定期间的失败不追溯。 |
-| M15cx | 锁定 + 客户端发 `claude-sonnet-5`，该实例 `sonnet` 角色映射到 `deepseek-flash` → 上游收到的 body 中 `"model"` 为 `deepseek-flash`。 |
+| M15cx | 锁定 + 客户端发 `claude-sonnet-5`，该实例 `sonnet` 角色映射到 `model-small` → 上游收到的 body 中 `"model"` 为 `model-small`。 |
 | M15cy | `lockedCandidate` 与 `fallbackCandidate` 对同一组 (实例, 请求体) 解析出的模型名**完全相同**（表驱动，覆盖 `*`/`sonnet`/`fable`/`opus`/`haiku` 五种角色 × 有无能力申明）。 |
 | M15cz | 未锁定路径完全不受影响：所有既有锁定/熔断/降级测试保持通过，`§24.19`/`§24.20`/`§24.21` 语义不变。 |
 | M15da | 锁定实例上游返回非 2xx（如 400）：**不记失败**（`consecutiveFailures` 保持原值，`degradedUntil` 零值），且请求**继续**走其余实例；其余实例成功则客户端拿到 200，其余全失败则透传最后一次真实状态码与响应体。 |
@@ -1615,7 +1617,7 @@ Go `net/http` 的 `ResponseHeaderTimeout` 契约（实测 + 源码核对）：
 
 §24.26 上线后生产实测（2026-11-19，容器 uptime 约 11 小时）：
 
-- `response header budget exceeded` **触发 8 次**（`MTI/deepseek` 5 次、`MTI/aliyun` 3 次），说明上游卡「响应头之前」的问题真实存在，M110 的总预算确实在拦截。
+- `response header budget exceeded` **触发 8 次**（`Demo/deepseek` 5 次、`Demo/aliyun` 3 次），说明上游卡「响应头之前」的问题真实存在，M110 的总预算确实在拦截。
 - 但 `hdrprof` 日志 **0 次**。
 
 原因：`internal/proxy/proxy.go` 里 `client.Do(outReq)` 返回 `err` 时，代码在 `if err != nil` 分支里直接 `return`，而 `trace.log(...)`（M118 的唯一输出点）位于该分支之后。**预算一触发就恰好跳过了打印 `hdrprof` 的那行**，导致最需要诊断信息的时刻反而没有信息。
@@ -1651,7 +1653,7 @@ Go `net/http` 的 `ResponseHeaderTimeout` 契约（实测 + 源码核对）：
 
 `hdrprof` 显示两种截然不同的卡法：
 
-- `MTI/deepseek`、`MTI/aliyun`、`MTI/qwen`：`connect=20~41ms upload=2~24ms server_wait=- reused=0`——请求体已发完，上游不返回响应头。
+- `Demo/deepseek`、`Demo/aliyun`、`Demo/qwen`：`connect=20~41ms upload=2~24ms server_wait=- reused=0`——请求体已发完，上游不返回响应头。
 - `DeepSeek`（官方）：`connect=- tls=- upload=- server_wait=- reused=1`——请求体未写完。
 
 现有字段无法回答一个关键问题：**卡住的请求是否集中在少数几条 TCP 连接上**。`reused=1` 只能说明「复用了连接」，不能说明「是否同一条」。若卡住的全在一条连接、而该连接上其他请求正常，则与连接无关；若某条连接上的请求普遍偏慢，才指向连接层（例如 HTTP/2 单连接多路复用的队头阻塞）。
@@ -1733,7 +1735,7 @@ Go `net/http` 的 `ResponseHeaderTimeout` 契约（实测 + 源码核对）：
 现状：`internal/providers/providers.go` 内置 11 个纯数据预设，无 MiniMax。用户手工添加 MiniMax 实例需要自己填 base_url（`https://api.minimax.cn/anthropic` 或 `https://api.minimax.cn/v1`）。
 
 实测结论（2026-11-20，本机直连 `api.minimax.cn`）：
-- `GET https://api.minimax.cn/anthropic/v1/models` → 200，返回 Anthropic 格式模型列表（`MiniMax-M3.1-Flash` / `MiniMax-M3` / `MiniMax-M2.7` …）。
+- `GET https://api.minimax.cn/anthropic/v1/models` → 200，返回 Anthropic 格式模型列表（`model-beta-1` / `model-beta` / `MiniMax-M2.7` …）。
 - `GET https://api.minimax.cn/v1/models` → 200，返回 OpenAI 格式模型列表（`owned_by: "minimax"`）。
 - 因此 MiniMax **不需要** `models_override`（与 DeepSeek 不同：DeepSeek 的 anthropic 入口没有 `/v1/models`，才需要覆盖到 OpenAI 端点）。
 - 官方文档（`platform.minimax.cn/docs/guides/text-generation`）给出的两个 base_url：Anthropic 兼容 `https://api.minimax.cn/anthropic`（官方推荐）、OpenAI 兼容 `https://api.minimax.cn/v1`。国际站为 `api.minimax.io` / `www.minimaxi.com`，本期不内置。
@@ -1847,7 +1849,7 @@ M Plan 额度机制（官方文档 `platform.minimax.cn/docs/m-plan/usage-rules`
 | M174 | 新增管理接口 `POST /api/instances/test`，请求体 `{"protocol","name"}`，两字段必填。鉴权与 lock/unlock 完全同一套（管理面 Basic / 会话）；非法 `protocol` → **400**；该协议下不存在该 `name` → **404**。**同步执行、同步返回**（不接受异步任务语义）。 |
 | M175 | 响应结构 `{name, protocol, ok, status, durationMs, state, balance, error}`：`ok` 表示测试是否成功；`status` 为上游 HTTP 状态码（拿不到填 `0`）；`durationMs` 为本次测试耗时；`state` 为测试**之后**该实例的状态，口径必须与 `/api/stats` 的 `instances[].state` 完全一致（优先级 `locked` > `exhausted` > `open` > `closed`；注意 `instanceRuntime.state()` 只反映熔断状态，不含锁定与配额耗尽，不能直接用）；`balance` 沿用既有余额结构，仅声明了 `balance` 的实例才出现；`error` 为失败原因，成功时为空串。 |
 | M176 | 测试请求**直连该实例**（用该实例自己的 `base_url` / `api_key` / 协议路径），**不经过候选链**：不改写模型、不降级、不补漏、不进入重试链、不参与锁定转交。Anthropic 实例打 `POST <base_url>/v1/messages`，OpenAI 实例打 `POST <base_url>/v1/chat/completions`；上游路径映射沿用 `upstreamPath` 的既有语义。 |
-| M177 | 测试请求体为**带 10K 上下文的最小流式探测**：`model`（见 M181）、`max_tokens` ≤ 32、`stream: true`、`messages` 只有一条 user 消息，其 `content` 由一段**固定可复现的填充文本**构成，总长度约 40,000 字符（按 4 字符/token 估算 ≈ 10K token），末尾附一句明确指令（如 `reply with OK`）。填充文本必须是常量拼接、不含随机数，保证同样配置下每次测试的 token 量一致。请求头 `Content-Type: application/json`、`Accept: text/event-stream`，认证头沿用该协议的上游认证约定（Anthropic `x-api-key`、OpenAI `Authorization: Bearer`）。<br>**为什么要 10K 上下文**（用户 m05488 定）：32 token 的裸 ping 测不出「大请求体在等响应头阶段卡死」这类真实故障（生产上曾出现 58 万字节请求在 `10.168.4.230:30000` 上 2ms 发完却 15s 不回响应头），带上下文才能复现真实链路压力。 |
+| M177 | 测试请求体为**带 10K 上下文的最小流式探测**：`model`（见 M181）、`max_tokens` ≤ 32、`stream: true`、`messages` 只有一条 user 消息，其 `content` 由一段**固定可复现的填充文本**构成，总长度约 40,000 字符（按 4 字符/token 估算 ≈ 10K token），末尾附一句明确指令（如 `reply with OK`）。填充文本必须是常量拼接、不含随机数，保证同样配置下每次测试的 token 量一致。请求头 `Content-Type: application/json`、`Accept: text/event-stream`，认证头沿用该协议的上游认证约定（Anthropic `x-api-key`、OpenAI `Authorization: Bearer`）。<br>**为什么要 10K 上下文**（用户 m05488 定）：32 token 的裸 ping 测不出「大请求体在等响应头阶段卡死」这类真实故障（生产上曾出现 58 万字节请求在 `192.0.2.10:30000` 上 2ms 发完却 15s 不回响应头），带上下文才能复现真实链路压力。 |
 | M178 | 判定成功的条件是 **HTTP 2xx 且流式响应正常结束**：读到 `message_stop` / `[DONE]`，或读到 EOF 且至少解析出一个事件。只拿到响应头就断、读到一半 EOF 或读错误，一律算失败。 |
 | M179 | 测试的整体超时上限 = 该实例的 `timeout`（默认 15s），覆盖**建连 + 上传 + 等响应头 + 读流**全过程。测试**不允许无限挂起**——锁定实例也不例外（否则点击后页面会永远转圈）。超时算失败，`error` 以 `test timeout after <d>` 开头。 |
 | M180 | 状态改写（测试结论写回熔断）：①目标实例**被锁定** → **不改变任何状态**，只在响应里如实返回测试结果与当前状态；②未锁定 + **成功** → 立即恢复正常：清零 `consecutiveFailures`、`degradedUntil`、`degradedSince`、`degradeReason`，并清除 `quotaExhausted`；③未锁定 + **失败** → 立即失效：`degradedUntil = now + degrade_duration`、`degradedSince = now`、`degradeReason = "test_failed"`（新增取值），`consecutiveFailures` 不因测试累加。**例外**：单实例协议沿用 §24.16 M32，失败时状态不变（与锁定同一条路径），只有响应与日志如实报告失败原因。 |
@@ -1892,3 +1894,232 @@ M Plan 额度机制（官方文档 `platform.minimax.cn/docs/m-plan/usage-rules`
 - 测试成功清除 `exhausted` 只是「临时手动恢复」，它不改变余额事实——下一轮余额轮询仍会按真实余额把它打回 `exhausted`。真实配额耗尽时测试本身也会失败，所以不会出现「靠测试把耗尽实例一直留着用」的漏洞。
 - 测试计入业务统计后，每次测试会带入约 10K 输入 token，这些额度**真实计费并计入 `/api/stats` 的 `inTokens`**；频繁点击会增加费用并拉高输入 token 统计。
 - 带 10K 上下文后，测试更容易命中大请求慢路径，单次测试耗时可能明显高于 32 token 的裸 ping（最坏仍受 M179 的实例 `timeout` 限制）。
+
+## §24.33 实例级会话粘性与上游缓存观测（并入 0.1.9）
+
+### 24.33.0 背景
+
+Claude Code 在长会话里弹出 `Prompt cache does not cover the compacted conversation.`。排查结论（2026-11-21 生产实证）：
+
+1. **prompt cache 由各上游自己维护，跨上游必然全部 miss。** 生产机直连网关的对照实验（同一段约 8600 token 的 system，带 `cache_control: {"type":"ephemeral"}`）：
+
+   | 场景 | 第一轮 input / cache_read | 第二轮 input / cache_read |
+   |---|---|---|
+   | 同上游 DeepSeek 官方 | 8619 / 0 | **181 / 8448** |
+   | 同上游 MiniMax | 8396 / 128 | **93 / 8448** |
+   | 同上游 Demo/deepseek | 8619 / 0 | **181 / 8448** |
+   | 跨上游 DeepSeek → MiniMax | 9659 / 0 | **9453 / 128** |
+
+   即网关转发对缓存零损害，问题在「同一会话每次落到不同上游」。
+
+2. **生产日志实证漂移**：一个 claude-code 会话（`claude-sonnet-5`）在 10 分钟内依次落到 `DeepSeek/model-small` → `Demo/deepseek/model-large-1` → `MiniMax/model-beta-1` → `Demo/qwen/model-alpha`，最后才稳定在 MiniMax。
+
+3. **成本与体验影响**：Demo 提供的实例免费、其余收费，用户的首要诉求是「优先用免费的」。未命中缓存时输入按全价计费（实验数据约差 8–10 倍），首字延迟从 0.3–0.5s 涨到 4.4–9.6s（42 万 token prefill 实测）。
+
+4. **用户拍板**：做本节的「实例级 sticky 属性 + 会话记忆」；**不做** 429 退避重试改造。
+
+5. **会话标识的现成来源**：dsh 每次调用 LLM 都带 HTTP 头 `x-deepseek-harness-session-id`（源码 `dsh-llm-deepseek/src/adapter.ts` 里 `'x-deepseek-harness-session-id': String(options.sessionId)`，取值来自 `dsh-agent-loop` 的 `sessionId: this.session.id`），并额外带 `x-deepseek-harness-user-id` 与压缩请求专用的 `x-deepseek-harness-compact: 1`；它**不发** `metadata`。Claude Code 则把会话标识放在请求体 `metadata.user_id`（JSON 字符串）的 `session_id` 里。因此本特性不需要任何客户端插件，网关侧同时支持两种来源即可。
+
+### 24.33.1 决策
+
+**M187 会话标识的两级来源。** 取会话标识时按以下顺序：① HTTP 请求头 `x-deepseek-harness-session-id`（非空即用）；② 请求体 `metadata.user_id` 中解析出的 `session_id`（沿用 §24.26 M116 的既有解析）；③ 都没有则本次请求无会话标识，走原链序、不参与粘性。日志需打出实际来源，取值 `src=header|metadata|none`，便于上线后一眼确认 dsh 的头是否真的到达。
+
+**M188 实例配置新增可选布尔 `sticky`。** 缺省 `false`。只有 `sticky=true` 的实例参与会话粘性。该字段必须能被可视化配置页原样保留（写入时不得静默丢弃，参照 §24.31 对 `balance` 字段的处理）。
+
+**M189 会话记忆。** 键为会话标识字符串（按协议分开存放，同一会话标识在 anthropic 与 openai 各自的记忆互不影响），值为该会话上一次**成功**选到的实例名。TTL 30 分钟，自该条目最后一次更新起算；条目总数上限 2048，超出按最久未更新淘汰。只有请求在该实例上成功（响应已提交）才写入/更新记忆，候选失败不写、不改既有记忆。
+
+**M190 弱粘性选路。** 若某会话命中记忆、且记忆中的实例 `sticky=true`、且该实例当前可用（未锁定、未处于 `open`、未 `exhausted`），则把该实例提到候选序列的**首位**，其余候选仍按配置顺序排列。任一条件不满足则**完全按原链序**，不做任何调整。本特性**不改变**「从第一个 closed 起按链序逐个尝试、失败则换下一个」的既有语义，也不引入负载均衡或轮询。
+
+**M191 不切回。** 会话在实例 A 成功后若因 A 不可用漂到实例 B 并成功，记忆改为 B；此后即使 A 先恢复可用，只要 B 仍满足 M190 的三个条件就继续优先 B，不因配置顺序把会话拽回 A。理由是缓存连续性优先于配置顺序，且避免「实例恢复即抖动」再次触发 miss。
+
+**M192 跨到非 sticky 实例后不提升。** 若会话上次成功落在 `sticky=false` 的实例（例如收费上游），下次不据此提升任何实例，仍按配置顺序从第一个可用实例开始。这样免费实例恢复后会自动回到免费层，不会被收费实例粘住。
+
+**M193 锁定优先于粘性。** 存在锁定实例时 §24.25 M93 的「锁定实例恒排第一」优先，粘性只在非锁定路径上生效，不得把非锁定实例提到锁定实例之前。
+
+**M194 选路日志。** 每个带会话标识的请求打一行：`route session=<标识前 8 位> src=<header|metadata|none> sticky=<hit:实例名|miss|off> order=<实例1,实例2,...>`，其中 `order` 为本次实际尝试顺序（实例名用 `/` 分隔会与路径混淆，改用 `,`）。`sticky=off` 表示该会话记忆中的实例不满足 M190 条件（并在 `order` 中原样体现）。
+
+**M195 上游缓存字段观测。** 从上游响应的 usage 中提取缓存指标：Anthropic 协议取 `cache_creation_input_tokens` 与 `cache_read_input_tokens`（出现在 `message_start.message.usage` 或 `message_delta.usage`）；OpenAI 兼容协议的 `usage` 里取 `prompt_cache_hit_tokens` 与 `prompt_cache_miss_tokens`。在既有的请求成功日志行 `-> <实例>/<模型> in <时长> ↑<输入> ↓<输出>` 末尾追加 `cache=read=<n> create=<n>`；缺字段打 `cache=-`，只出现一项时另一项打 `0`。该观测用于验证粘性是否真的提高了缓存命中率。
+
+**M196 缓存观测不进统计。** M195 新增的缓存数字**只写日志**，不进入 `/api/stats`、不进入 WS 事件、不改变 `inTokens`/`outTokens` 的口径。
+
+**M197 兼容性。** `sticky` 是新增可选字段，旧配置不写即为 `false`，行为与 0.1.8 完全一致。不新增 API 端点，不改任何既有端点契约。
+
+**M198 版本。** 本条并入 0.1.9。
+
+### 24.33.2 验收
+
+- **M15hb** 实例配置写了 `"sticky": true` 时，该实例参与粘性；不写或 `false` 时完全不参与，请求行为与 0.1.8 逐字节一致（含 `route` 日志中 `sticky=miss`/`off` 的取值）。
+- **M15hc** 请求带 `x-deepseek-harness-session-id: abc123` 头时，`route` 日志的 `session` 为该标识的前 8 位、`src=header`。
+- **M15hd** 请求不带该头、但 body 的 `metadata.user_id` 里含 `{"session_id":"xyz789"}` 时，`src=metadata`、`session` 取其后 8 位规则同上。
+- **M15he** 两种来源都没有时 `src=none`，不写入也不查询会话记忆，选路顺序与 0.1.8 一致。
+- **M15hf** 同一会话标识第一次请求落到实例 A（`sticky=true`）并成功后，第二次请求的 `order` 首位为 A、`sticky=hit:A`，即使 A 不是配置顺序里的第一个可用实例。
+- **M15hg** 第二次请求若 A 已 `open`（连续失败达阈值），则该请求 `order` 回到配置顺序、`sticky=off`，且不因这次未命中而删除记忆（A 恢复后仍能命中）。
+- **M15hh** A `exhausted`（配额耗尽）或已被锁定时，同样不提升 A；锁定场景下锁定实例仍在 `order` 首位（M193）。
+- **M15hi** 会话在 A 成功后因 A 不可用漂到 B（`sticky=true`）并成功，随后 A 恢复可用，第三次请求的 `order` 首位仍为 B（M191），`sticky=hit:B`。
+- **M15hj** 会话上次成功落在 `sticky=false` 的实例 C，下一次请求 `order` 首位不是 C，而是配置顺序里第一个可用实例（M192）。
+- **M15hk** 记忆 TTL：把条目时间戳拨到 31 分钟前，同一会话再次请求时 `sticky=miss`，且 `order` 为配置顺序。
+- **M15hl** 条目数达到上限后写入新会话，最久未更新的条目被淘汰，其余条目仍可命中。
+- **M15hm** 候选中途失败继续按 M190 之后的顺序尝试时，既有降级、补漏（§24.21）、熔断计数（§24.16/§24.19）、锁定转交（§24.25）、字段透传（§24.20）语义均不变；粘性只影响首次尝试的次序。
+- **M15hn** Anthropic 流式响应带 `"cache_read_input_tokens": 8448,"cache_creation_input_tokens": 0` 时，成功日志含 `cache=read=8448 create=0`。
+- **M15ho** OpenAI 兼容响应 `usage` 带 `"prompt_cache_hit_tokens": 1024,"prompt_cache_miss_tokens": 128` 时，成功日志含 `cache=read=1024 create=128`（hit 映射 read、miss 映射 create）。
+- **M15hp** 上游响应完全不含缓存字段时成功日志打 `cache=-`，且 `/api/stats` 的任何字段都不因本次请求而变化（M196）。
+- **M15hq** 可视化配置页读取并保存一份含 `sticky: true` 的配置后，文件里的 `sticky` 仍在（不被静默丢弃）。
+
+### 24.33.3 已知限制
+
+- 会话记忆在进程内存里，**重启清零**。重启后每个活跃会话的第一次请求会 miss 一次粘性，只影响一回合的缓存命中，不影响正确性。
+- 记忆不落盘、不跨实例共享；当前部署是单进程，多副本部署时各副本各自记忆。
+- 上下文压缩后第一次请求本身就不可能命中缓存（输入内容变了），粘性只能保证压缩之后的后续请求回到同一上游。
+- 粘性不能让不同上游之间共享缓存；一旦真的漂到另一个上游，那一次请求的缓存命中仍然会丢。
+- dsh 额外发送的 `x-deepseek-harness-compact: 1` 可标识压缩请求，本次不利用。
+
+## §24.34 会话级路由可见性：WS 事件携带会话标识（并入 0.1.10）
+
+### 24.34.0 背景
+
+§24.33 已经能识别请求的会话标识，但只在**日志**里用（`route session=<8hex> src=<header|metadata|none>`），
+`/api/ws` 下发的事件没有任何会话字段。
+
+由此产生一个具体的缺口：一个 model-router 可以同时服务多个 DSH 进程、多个 DSH 会话窗口、
+claude-code、脚本等各种客户端，而 WS 是**全局广播**。外部消费者（典型如 DSH 的路由徽章插件）
+只能看到「有请求走了哪个实例」，无法回答「**我这个会话**的请求走了哪个实例」。
+
+用 User-Agent 区分不可行：已实测 `claude-code` 经 `dsh-claude-delegate` 转发时，
+UA 形如 `claude-cli/... client-app/dsh-claude-delegate/...`，同样含 `dsh` 子串，
+与 DSH 自身的 UA 无法用子串规则稳定区分。会话标识必须由请求方显式声明，并原样回传到事件流。
+
+DSH 侧已有官方扩展点可注入该标识：`dsh-llm-pi-ai` 在构造每个上游请求头时会执行
+`ctx.waterfall('llm-pi-ai/request-headers', request, headers, ...)`，其 `request.sessionId`
+即当前会话 id；插件在该瀑布里追加一个请求头即可，无需改动 DSH 源码。
+网关侧 `requestSession`（§24.33 M187）已经优先读取 `x-deepseek-harness-session-id`，
+因此**本条的网关改动只有「把已解析出的会话标识带进事件」这一件事**，不新增会话识别逻辑。
+
+### 24.34.1 决策
+
+- **M199** 本条并入 0.1.10，不单独发版。
+- **M200** `monitorStartEvent` 新增字段 `session`，值为 §24.33 M187 解析出的会话标识（8 位小写十六进制）。
+- **M201** `monitorRetryEvent` 同样新增 `session`。
+- **M202** `monitorRequestSnapshot`（WS `snapshot` 帧与结束行共用的历史环形缓冲条目）同样新增 `session`，
+  保证重连后回补的历史行也能按会话过滤。该结构只服务于 WS，不进入 `/api/stats`。
+- **M203** 会话标识为「无」（`src=none`）时该字段**省略**（`omitempty`），不下发空串、不下发占位符。
+- **M204** `session` 必须在 `start` 事件**首次广播之前**就写入监视器，不可晚到；
+  即解析会话标识与建立监视器的顺序必须保证 start 帧已带 session。
+- **M205** `session` 与 `route` 日志里的标识**必须完全一致**（同一解析结果、同一截取规则），
+  便于把事件流与日志逐条对齐。
+- **M206** `session` 是脱敏后的短哈希，本身不含原始 id，可以直接下发；
+  但**禁止**在任何事件里下发原始会话 id、`metadata.user_id` 原文或签名。
+- **M207** 除新增字段外，事件结构、字段顺序、既有字段语义一律不变；不新增事件类型。
+- **M208** 不改变转发行为、不改变 `route` 日志格式、不改变粘性判定、不改变统计口径与 token 计数。
+- **M209** `/api/stats` 的 `recentErrors[]` 不新增 `session`（错误摘要保持精简）；
+  需要按会话排查时用 WS 或日志。
+- **M210** 会话标识由请求方注入请求头 `x-deepseek-harness-session-id` 时，
+  §24.33 M187 的既有逻辑自然使其 `src=header` 并参与粘性；本条不为此新增开关，
+  也不因为新增该字段而改变 `src` 的判定优先级。
+
+### 24.34.2 验收
+
+- **M15ht** 请求带 `x-deepseek-harness-session-id: <id>` 时，`start` 帧的 `session` 等于该 id 的短哈希，
+  且与同时打印的 `route session=` 完全相同。
+- **M15hu** 请求不带任何会话标识时，`start` 帧**没有** `session` 字段（不是空串）。
+- **M15hv** 降级重试时，`retry` 帧的 `session` 与同一请求 `start` 帧一致。
+- **M15hw** 请求结束时，快照里那一行的 `session` 与 `start` 帧一致。
+- **M15hx** 新连接收到 `snapshot` 帧时，历史行的 `session` 与实时帧口径一致。
+- **M15hy** `session` 字段的出现不改变 `stats` 帧、`chunk` 帧与 `end` 帧的任何既有字段。
+- **M15hz** 转发到上游的请求字节逐字节不变（新增字段只影响事件，不影响代理）。
+- **M15ia** 两个不同会话 id 的请求产生两个不同的 `session` 值；同一会话 id 的多次请求值相同。
+- **M15ib** 事件里不出现原始会话 id 原文（用 `grep` 断言）。
+- **M15ic** `/api/stats` 的顶层结构与 `recentErrors[]` 结构不变。
+
+### 24.34.3 已知限制
+
+- 会话标识是否出现，完全取决于请求方是否声明；未注入请求头的客户端（如 claude-code）
+  仍按 `metadata.user_id` 解析，解析不到就没有 `session`。
+- 短哈希存在理论碰撞（4 字节）；同协议内 40 亿分之一的量级，运维可接受，不做额外消歧。
+- `session` 只表示「哪个会话」，不表示「哪个进程」；同一会话 id 跨进程复用时无法区分。
+
+## §24.35 会话级路由锁定（pinned instance）（并入 0.1.11 dev）
+
+### 24.35.0 背景
+
+§24.15 的实例锁定是**全局**的：`POST /api/instances/lock` 把整个协议的流量钉在一个实例上，
+面向的是运维处置（某实例故障期间全站绕开它）。但外部消费者（典型场景：DSH 的路由徽章插件
+`dsh-model-router`）需要的是另一种粒度——**只把当前会话钉在某个实例上**，理由按优先级排：
+
+1. **上游前缀缓存**：同一会话反复携带长上下文，落到同一实例才能命中上游 KV 缓存；实例漂移一次，
+   整段 prefill 全价重算（实测命中与未命中差 8–10 倍计费、首字延迟 0.3–0.5s 对 4.4–9.6s）。
+2. **免费额度集中**：某些实例不计费，用户希望会话全程钉在免费实例上。
+3. **行为可预期**：会话中途换实例会同时换上游模型名，输出风格、工具兼容性都可能变，用户需要确定性。
+
+§24.33 的粘性（sticky）是**弱偏好**：它只把上次实例提到候选链首位，该实例熔断、耗尽或失败时
+自动落到下一个。本条是**强约束**：选定即钉死，钉住的实例不可用时**宁可报错也不切换**——
+「切换」恰恰会摧毁本条存在的意义（缓存与计费预期），静默切换比明确失败更糟。
+
+与全局锁定的分工不变：全局锁定是运维的否决权，任何会话偏好不得绕过。
+
+识别通道复用 §24.34：请求方已经通过 `x-deepseek-harness-session-id` 声明会话；本条**新增一个私有
+请求头**声明该会话选定的实例名，网关在候选链构造处消费它。选择请求头而非网关侧存储，是为了让
+网关保持**无状态**：pin 的生命周期归客户端（会话关闭即消失），网关不需要 pin 表、TTL、清理逻辑，
+也不引入新的管理 API 与持久化。
+
+### 24.35.1 决策
+
+- **M211** 本条并入 0.1.11 dev 版，不单独发版，不 bump `internal/version/version.txt`（bump 由用户决定）。
+- **M212** 新私有请求头 `x-model-router-pin`，值为**实例名字符串**（非协议字段，网关消费后删除）。
+- **M213** pin 的实例查找**按请求所在协议的实例集**进行（openai 与 anthropic 的实例是两个独立列表，
+  同名实例不跨协议命中）。pin 头出现在哪个协议的请求里，就在哪个协议里找。
+- **M214** pin 值为空串、纯空白、或在当前协议实例集中无同名实例时，**拒绝请求**：
+  按请求协议格式返回 400，错误文本 `invalid pinned instance`。不静默忽略——静默降级为自动路由
+  会让用户误以为仍钉在原实例上。
+- **M215** pin 命中的实例处于**熔断（open）**或**配额耗尽（exhausted）**状态时，**拒绝请求**：
+  返回 503，错误文本 `pinned instance unavailable: <实例名> (<原因>)`，原因为 `breaker open` 或
+  `quota exhausted`。不尝试转发、不排队等待恢复。
+- **M216** pin 命中且实例可用时，候选链**只含该实例**（用自己的映射模型，与 §24.25 M99/M100 的
+  `lockedCandidate` 同款构造）：**不补漏（§24.21）、不降级、无 all-open 兜底、粘性不参与**。
+  失败即失败，按 §24.20 的既有语义处理：上游非 2xx 原样转发该响应；连接类失败按既有路径返回。
+- **M217** 全局锁定优先于会话 pin（§24.15）：协议存在全局锁定实例时，`lockedMode` 行为完全不变，
+  `x-model-router-pin` 不改变候选链，但**仍然被消费**（仍按 M212 从转发头中删除，且仍参与 M220 的
+  `route` 日志记录）。运维否决权不可被客户端偏好绕过。
+- **M218** pin 与粘性的关系：pin 请求照常更新粘性记忆（成功即 `rememberSession`），粘性照常记录
+  `hit/miss`；但候选链构造阶段 pin 优先，粘性提升（`promoteSticky`）对 pin 请求无效——链里只有一个候选。
+- **M219** pin **不豁免熔断器计数**：pin 请求失败照常 `recordFailure`、成功照常 `recordSuccess`
+  （与全局锁定实例同口径，参照 §24.20 的 `upstream_status` 计数）。钉死偏好不能成为故障实例的免检通道。
+- **M220** `route` 日志（§24.33 M194）新增字段 `pin=<none|<实例名>>`：
+  `route session=<8hex> src=<header|metadata|none> sticky=<off|hit:...> pin=<...> order=<...>`。
+  `order` 在无 pin 时不变；有 pin 时恒为单元素。
+- **M221** **私有头不转发上游（含存量缺陷修正）**：`x-model-router-pin` 与既有的
+  `x-deepseek-harness-session-id` 在构造上游请求时必须删除。存量行为是 `copyHeader` 原样透传，
+  等于把内部会话 id 与实例拓扑（实例名）泄漏给第三方上游；本条一并修正。除此之外
+  头部转发行为不变（hop-by-hop、`Authorization`、`x-api-key`、`Accept-Encoding` 的既有处理保留）。
+- **M222** WS 事件、`/api/stats`、快照**不新增字段**：消费者判断 pin 是否生效看 HTTP 响应本身
+  （M214/M215 的拒绝都有明确错误），路由结果本身已有 `instName` 可比对。不扩事件结构。
+
+### 24.35.2 验收
+
+- **M15id** 带 `x-model-router-pin: <可用实例名>` 的 Anthropic 请求：上游只收到该实例的模型名；
+  响应转发正常。
+- **M15ie** pin 实例连续失败达到熔断阈值后，下一个带同 pin 的请求收到 **503**，错误文本含实例名与
+  `breaker open`；期间**没有任何其他实例收到请求**（用假上游计数断言，这是「不切换」的核心证据）。
+- **M15if** pin 一个不存在的实例名，返回 **400** `invalid pinned instance`，无任何上游调用。
+- **M15if2** pin 值为空串或纯空白：等价于不存在，返回 400，不落入「无 pin」分支。
+- **M15ig** 上游对 pin 请求返回 400：客户端收到**原样转发的上游 400 响应体**（§24.20 语义），
+  而不是网关 502；且失败计入该实例熔断器。
+- **M15ih** 同协议存在全局锁定时，pin 请求走全局锁定的候选链（pin 被记录但不生效）；全局锁定的
+  既有测试用例行为逐条不变。
+- **M15ii** 不带 pin 头的所有请求：候选链、粘性、补漏、事件、日志与 0.1.10 逐字节等价
+  （`route` 日志新增 `pin=none` 字段除外）。
+- **M15ij** pin 请求成功后粘性记忆被更新为 pin 实例；解除 pin 后（不带头的同会话请求）
+  粘性表现为 `hit` 到原 pin 实例（这是 pin 的副作用红利，须可用）。
+- **M15ik** 转发到上游的请求头**不含** `x-model-router-pin`，**也不含** `x-deepseek-harness-session-id`；
+  其余头（含 `metadata` 请求体）逐字节不变。
+- **M15il** openai 协议的请求 pin 一个仅存在于 anthropic 协议的实例名 → 400（M213 协议隔离）。
+- **M15im** `route` 日志含 `pin=` 字段；pin 生效行 `order=` 为单元素；无 pin 行 `pin=none`。
+
+### 24.35.3 已知限制
+
+- pin 语义是「请求级声明」：客户端忘带头，请求就回到自动路由，网关无从知道「这个会话本该钉住」。
+  一致性由客户端（插件）保证，这是无状态设计的直接代价。
+- pin 的实例名是明文内部标识，只在客户端与网关之间流转（M221 保证不外传上游）。网关对上游是
+  边界，对局域网内客户端不是——与既有的 `/api/*` 管理面同信任域，不额外加密。
+- M215 拒绝熔断实例意味着：**被钉实例故障期间该会话完全不可用**，直到实例恢复（熔断半开→closed）
+  或用户把会话切回自动。这是「不切换」口径的必然推论，已由用户确认接受。
+- pin 不参与 §24.31 的 all-exhausted 特殊路径（M215 直接拒绝），耗尽语义与非耗尽统一为 503。

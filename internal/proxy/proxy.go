@@ -107,12 +107,14 @@ const errAllQuotasExhausted = "all instance quotas exhausted"
 
 // instanceRuntime is one configured instance plus its in-memory fallback state.
 type instanceRuntime struct {
-	name         string
-	proto        protocol
-	index        int
-	baseURL      *url.URL
-	apiKey       string
-	timeout      time.Duration
+	name    string
+	proto   protocol
+	index   int
+	baseURL *url.URL
+	apiKey  string
+	timeout time.Duration
+	// sticky opts the instance into §24.33 session affinity (M188/M190).
+	sticky       bool
 	models       []string
 	roles        map[string]string
 	roleNames    map[string]string
@@ -173,10 +175,12 @@ type Options struct {
 // Handler routes OpenAI and Anthropic requests to their configured instances
 // without translating the protocol.
 type Handler struct {
-	authToken          string
-	byProtocol         map[protocol][]*instanceRuntime
-	protocols          map[protocol]*protocolRuntime
-	monitor            *monitorHub
+	authToken  string
+	byProtocol map[protocol][]*instanceRuntime
+	protocols  map[protocol]*protocolRuntime
+	monitor    *monitorHub
+	// sessions is the §24.33 M189 in-process session→instance memory.
+	sessions           *sessionMemory
 	now                func() time.Time
 	failureThreshold   int
 	degradeDuration    time.Duration
@@ -226,6 +230,7 @@ func NewWithOptions(cfg *config.Config, opts Options) (*Handler, error) {
 	h := &Handler{
 		authToken:          cfg.AuthToken,
 		byProtocol:         make(map[protocol][]*instanceRuntime),
+		sessions:           newSessionMemory(opts.Now),
 		now:                opts.Now,
 		failureThreshold:   threshold,
 		degradeDuration:    degradeDuration,
@@ -260,6 +265,7 @@ func NewWithOptions(cfg *config.Config, opts Options) (*Handler, error) {
 			baseURL: base,
 			apiKey:  inst.APIKey,
 			timeout: inst.Timeout.Duration(),
+			sticky:  inst.Sticky,
 			now:     opts.Now,
 			client:  newClient(inst.Timeout.Duration()),
 			// §24.25 M95: the pinned instance is exempt from every network
@@ -974,12 +980,41 @@ func (h *Handler) serveChain(w http.ResponseWriter, r *http.Request, proto proto
 	start := time.Now()
 	reqModel, _ := requestModel(body)
 
+	// §24.35 M212/M220：路由前读取 pin 头。pinLog 是写进 route 行的值；
+	// 没带头，或全局锁定时带了空值（M217），都记为 "none"。
+	pin, pinPresent := requestPin(r)
+	pinLog := "none"
+	if pinPresent && pin != "" {
+		pinLog = pin
+	}
+
 	locked := -1
 	if ps := h.protocolRuntime(proto); ps != nil {
 		locked = ps.lockedIndex()
 	}
 	var chain []*candidate
 	lockedMode := locked >= 0 && locked < len(insts)
+	var pinnedCand *candidate
+	if !lockedMode && pinPresent {
+		// §24.35 M214：空值或未知实例名是客户端错误，绝不静默回退到自动路由。
+		// §24.35 M215：命中的实例处于 open 或 exhausted 时直接拒绝，不转发。
+		// §24.35 M213：findInstanceByName 只在当前协议的实例集中查找。
+		if pin == "" {
+			writeProtocolError(w, proto, http.StatusBadRequest, errInvalidPinnedInstance)
+			return
+		}
+		pinnedInst := findInstanceByName(insts, pin)
+		if pinnedInst == nil {
+			writeProtocolError(w, proto, http.StatusBadRequest, errInvalidPinnedInstance)
+			return
+		}
+		if reason := pinUnavailableReason(pinnedInst); reason != "" {
+			writeProtocolError(w, proto, http.StatusServiceUnavailable,
+				fmt.Sprintf("pinned instance unavailable: %s (%s)", pin, reason))
+			return
+		}
+		pinnedCand = mappedCandidate(proto, pinnedInst, body)
+	}
 	var lockedCand *candidate
 	if lockedMode {
 		// §24.25 M93: the pinned instance is always first, then every other
@@ -995,6 +1030,9 @@ func (h *Handler) serveChain(w http.ResponseWriter, r *http.Request, proto proto
 			}
 			chain = append(chain, mappedCandidate(proto, inst, body))
 		}
+	} else if pinnedCand != nil {
+		// §24.35 M216：pin 的候选链只含一个实例，不包含同协议其他实例，也不补漏。
+		chain = []*candidate{pinnedCand}
 	} else {
 		chain = buildChainFrom(proto, insts, body)
 	}
@@ -1030,6 +1068,10 @@ func (h *Handler) serveChain(w http.ResponseWriter, r *http.Request, proto proto
 		} else {
 			attempts = append(attempts, rest...)
 		}
+	} else if pinnedCand != nil {
+		// §24.35 M216：pin 是唯一尝试；可用性已由 M215 检查，因此不再做
+		// open/exhausted 过滤。
+		attempts = []*candidate{pinnedCand}
 	} else {
 		for _, cand := range chain {
 			if cand.inst.isExhausted() {
@@ -1050,14 +1092,29 @@ func (h *Handler) serveChain(w http.ResponseWriter, r *http.Request, proto proto
 		}
 	}
 
+	// §24.31 M162: every candidate of the chain is out of quota, so the
+	// request cannot be served at all.
+	allExhausted := len(attempts) == 0 && len(exhaustedCands) > 0
+	// §24.33 M187/M190/M193/M194: resolve the session and apply the weak
+	// affinity to the first round only. A locked protocol keeps its pinned
+	// order, and an exhausted chain has nothing to promote.
+	session, sessionSrc := requestSession(r, body)
+	if sessionSrc != "none" {
+		stickyState := "miss"
+		if instName, ok := h.sessions.lookup(sessionKey{proto: proto, session: session}); ok {
+			stickyState = "off"
+			if !lockedMode && !allExhausted && promoteSticky(attempts, instName) {
+				stickyState = "hit:" + instName
+			}
+		}
+		logRouteSession(session, sessionSrc, stickyState, pinLog, attempts)
+	}
+
 	// plan is the first round plus the §24.21 fallback round. fallbackStart
 	// separates the rounds so the monitor reports the right retry reason.
 	plan := attempts
 	fallbackStart := len(attempts)
-	// §24.31 M162: every candidate of the chain is out of quota, so the
-	// request cannot be served at all.
-	allExhausted := len(attempts) == 0 && len(exhaustedCands) > 0
-	if !lockedMode && !allExhausted {
+	if !lockedMode && pinnedCand == nil && !allExhausted {
 		seen := make(map[*instanceRuntime]bool, len(insts))
 		for _, cand := range attempts {
 			seen[cand.inst] = true
@@ -1090,7 +1147,7 @@ func (h *Handler) serveChain(w http.ResponseWriter, r *http.Request, proto proto
 		}
 	}
 
-	tracker := h.monitor.trackRequest(r, proto, reqModel)
+	tracker := h.monitor.trackRequest(r, proto, reqModel, session)
 	// §24.29 M137: derive a request-scoped cancellable context. Every upstream
 	// attempt inherits it, so an operator cancel interrupts in-flight header
 	// waits and body reads without touching the shared transport connection.
@@ -1179,7 +1236,7 @@ func (h *Handler) serveChain(w http.ResponseWriter, r *http.Request, proto proto
 		lockedExempt := lockedMode && cand == lockedCand
 		handoffBeforeContent := lockedMode && !lockedExempt
 		tracker.begin(cand)
-		committed, status, metrics, err := h.tryCandidate(w, r, proto, cand, body, tracker, lockedExempt, handoffBeforeContent)
+		committed, status, metrics, err := h.tryCandidate(w, r, proto, cand, body, tracker, lockedExempt, handoffBeforeContent, session)
 		// §24.29 M139: an operator cancel terminates the request immediately;
 		// no later candidate or §24.21 fallback round may start.
 		if tracker.operatorCancelled() {
@@ -1226,7 +1283,7 @@ func (h *Handler) serveChain(w http.ResponseWriter, r *http.Request, proto proto
 	if lockedMode && !handoffUsed && lockedCand != nil && last != nil && last != lockedCand {
 		handoffUsed = true
 		tracker.begin(lockedCand)
-		committed, status, metrics, err := h.tryCandidate(w, r, proto, lockedCand, body, tracker, true, false)
+		committed, status, metrics, err := h.tryCandidate(w, r, proto, lockedCand, body, tracker, true, false, session)
 		if tracker.operatorCancelled() {
 			finishCancelled(committed, status, metrics)
 			return
@@ -1592,11 +1649,16 @@ type attemptMetrics struct {
 	model    string
 	// hasModel records that some candidate supplied a model name, i.e. the
 	// request actually reached a route. It stays false for non-AI calls.
-	hasModel    bool
-	inTokens    int
-	hasIn       bool
-	outTokens   int
-	hasOut      bool
+	hasModel  bool
+	inTokens  int
+	hasIn     bool
+	outTokens int
+	hasOut    bool
+	// §24.33 M195: upstream prompt-cache observation. These numbers are only
+	// rendered in the success log line; they never enter statistics (M196).
+	cacheRead   int
+	cacheCreate int
+	hasCache    bool
 	genDuration time.Duration
 	hasGen      bool
 	genTPS      float64
@@ -1754,20 +1816,30 @@ func logRequest(r *http.Request, m attemptMetrics, total time.Duration) {
 	if m.hasTPS {
 		gen = formatTPS(m.genTPS) + "t/s "
 	}
-	log.Printf("%s %s -> %s/%s (%s) in %ss ↑%s ↓%s %sfrom %s %s",
+	log.Printf("%s %s -> %s/%s (%s) in %ss ↑%s ↓%s %s%sfrom %s %s",
 		r.Method, r.URL.Path, name, model, reqModel,
 		formatSeconds(total),
 		formatOptionalInt(m.inTokens, m.hasIn),
 		formatOptionalInt(m.outTokens, m.hasOut),
 		gen,
+		cacheSegment(m),
 		clientIP(r), clientID(r))
+}
+
+// cacheSegment renders the §24.33 M195 cache observation suffix of the success
+// log line. It is log-only: no statistic consumes these numbers (M196).
+func cacheSegment(m attemptMetrics) string {
+	if !m.hasCache {
+		return "cache=- "
+	}
+	return fmt.Sprintf("cache=read=%d create=%d ", m.cacheRead, m.cacheCreate)
 }
 
 // tryCandidate attempts one candidate. committed reports that a response was
 // (at least partially) written to the client, so no further candidate may be
 // tried. A non-nil error with committed=false is a retryable pre-response
 // failure (connection/dial/response-header/first-token-timeout errors).
-func (h *Handler) tryCandidate(w http.ResponseWriter, r *http.Request, proto protocol, cand *candidate, body []byte, tracker *requestMonitor, lockedExempt, handoffBeforeContent bool) (committed bool, status int, m attemptMetrics, err error) {
+func (h *Handler) tryCandidate(w http.ResponseWriter, r *http.Request, proto protocol, cand *candidate, body []byte, tracker *requestMonitor, lockedExempt, handoffBeforeContent bool, session string) (committed bool, status int, m attemptMetrics, err error) {
 	attemptStart := time.Now()
 	m.instName = cand.inst.name
 	m.model = cand.model
@@ -1830,6 +1902,10 @@ func (h *Handler) tryCandidate(w http.ResponseWriter, r *http.Request, proto pro
 
 	copyHeader(outReq.Header, r.Header)
 	removeHopByHop(outReq.Header)
+	// §24.35 M221：pin 与会话头只在客户端与网关之间使用；转发会把实例拓扑与
+	// 内部会话标识泄漏给第三方上游。
+	outReq.Header.Del(pinHeader)
+	outReq.Header.Del(sessionHeader)
 	// ContentLength field is authoritative; a stale header would conflict with it.
 	outReq.Header.Del("Content-Length")
 	// Never forward the client's Accept-Encoding (§20.2): with the header absent
@@ -2004,6 +2080,7 @@ func (h *Handler) tryCandidate(w http.ResponseWriter, r *http.Request, proto pro
 			// Empty stream: commit the (empty) response and treat as success.
 			writeResponseHead()
 			h.recordSuccess(cand.inst)
+			h.rememberSession(session, proto, cand.inst)
 			return true, resp.StatusCode, m, nil
 		}
 
@@ -2013,6 +2090,7 @@ func (h *Handler) tryCandidate(w http.ResponseWriter, r *http.Request, proto pro
 		}
 		m.inTokens, m.hasIn = outcome.state.inTokens, outcome.state.hasIn
 		m.outTokens, m.hasOut = outcome.state.tokens, outcome.state.hasTokens
+		m.cacheRead, m.cacheCreate, m.hasCache = outcome.state.cacheRead, outcome.state.cacheCreate, outcome.state.hasCache
 
 		if outcome.idle || outcome.contentIdle {
 			// §24.29 M141: even if a timer won the race, an operator cancel must
@@ -2067,6 +2145,7 @@ func (h *Handler) tryCandidate(w http.ResponseWriter, r *http.Request, proto pro
 			log.Printf("instance %s slow stream: %st/s", cand.inst.name, formatTPS(m.genTPS))
 		} else {
 			h.recordSuccess(cand.inst)
+			h.rememberSession(session, proto, cand.inst)
 		}
 		return true, resp.StatusCode, m, nil
 	}
@@ -2083,6 +2162,7 @@ func (h *Handler) tryCandidate(w http.ResponseWriter, r *http.Request, proto pro
 		}
 		m.inTokens, m.hasIn = usage.in, usage.hasIn
 		m.outTokens, m.hasOut = usage.out, usage.hasOut
+		m.cacheRead, m.cacheCreate, m.hasCache = usage.cacheRead, usage.cacheCreate, usage.hasCache
 		m.genDuration = readDone.Sub(headersAt)
 		m.hasGen = true
 	} else {
@@ -2104,6 +2184,7 @@ func (h *Handler) tryCandidate(w http.ResponseWriter, r *http.Request, proto pro
 		log.Printf("instance %s slow: %st/s", cand.inst.name, formatTPS(m.genTPS))
 	} else {
 		h.recordSuccess(cand.inst)
+		h.rememberSession(session, proto, cand.inst)
 	}
 	return true, resp.StatusCode, m, nil
 }
@@ -2144,6 +2225,10 @@ type usageTokens struct {
 	hasIn  bool
 	out    int
 	hasOut bool
+	// §24.33 M195 cache observation; log-only (M196).
+	cacheRead   int
+	cacheCreate int
+	hasCache    bool
 }
 
 // sseUsage is the usage subset shared by non-streaming bodies and SSE events,
@@ -2155,6 +2240,10 @@ type sseUsage struct {
 	OutputTokens             *int `json:"output_tokens"`
 	CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     *int `json:"cache_read_input_tokens"`
+	// §24.33 M195: OpenAI-compatible cache counters. prompt_cache_hit_tokens
+	// maps to read, prompt_cache_miss_tokens to create.
+	PromptCacheHitTokens  *int `json:"prompt_cache_hit_tokens"`
+	PromptCacheMissTokens *int `json:"prompt_cache_miss_tokens"`
 }
 
 // inputTokens returns the full input count. Anthropic splits input into
@@ -2188,6 +2277,25 @@ func (u sseUsage) outputTokens() (int, bool) {
 	return 0, false
 }
 
+// cacheCounters extracts the §24.33 M195 cache observation counters. The
+// presence flags are per counter, so a later frame carrying only one of them
+// leaves the other one from an earlier frame untouched.
+func (u sseUsage) cacheCounters() (read, create int, hasRead, hasCreate bool) {
+	if u.CacheReadInputTokens != nil {
+		read, hasRead = *u.CacheReadInputTokens, true
+	}
+	if u.CacheCreationInputTokens != nil {
+		create, hasCreate = *u.CacheCreationInputTokens, true
+	}
+	if u.PromptCacheHitTokens != nil {
+		read, hasRead = *u.PromptCacheHitTokens, true
+	}
+	if u.PromptCacheMissTokens != nil {
+		create, hasCreate = *u.PromptCacheMissTokens, true
+	}
+	return read, create, hasRead, hasCreate
+}
+
 // parseUsage extracts prompt/input and completion/output token counts. Missing
 // or unparseable usage yields hasIn/hasOut=false.
 func parseUsage(proto protocol, body []byte) usageTokens {
@@ -2199,6 +2307,9 @@ func parseUsage(proto protocol, body []byte) usageTokens {
 	}
 	var usage usageTokens
 	usage.in, usage.hasIn = payload.Usage.inputTokens()
+	read, create, hasRead, hasCreate := payload.Usage.cacheCounters()
+	usage.cacheRead, usage.cacheCreate = read, create
+	usage.hasCache = hasRead || hasCreate
 	if proto == protocolAnthropic {
 		if payload.Usage.OutputTokens != nil {
 			usage.out, usage.hasOut = *payload.Usage.OutputTokens, true
@@ -2310,7 +2421,11 @@ type sseState struct {
 	hasTokens  bool
 	inTokens   int
 	hasIn      bool
-	finished   bool
+	// §24.33 M195 cache observation; later usage frames win per counter.
+	cacheRead   int
+	cacheCreate int
+	hasCache    bool
+	finished    bool
 	// contentDeltas counts content_block_delta events (§24.8 Y6). Unlike
 	// tokens (usage only, reported once at stream end) this ticks on every
 	// incremental content event, so per-chunk diffs identify real content.
@@ -2415,6 +2530,11 @@ func (s *sseState) processLine(line string) {
 	if tokens, known := event.Message.Usage.inputTokens(); known {
 		s.inTokens, s.hasIn = tokens, true
 	}
+	// §24.33 M195: Anthropic reports the cache counters in
+	// message_start.message.usage and may repeat them in message_delta.usage;
+	// OpenAI-compatible chunks carry them in usage. Later frames win.
+	s.observeCache(event.Usage)
+	s.observeCache(event.Message.Usage)
 	if tokens, known := event.Usage.outputTokens(); known {
 		s.tokens, s.hasTokens = tokens, true
 	}
@@ -2481,6 +2601,19 @@ func (s *sseState) processLine(line string) {
 	}
 	if realContent {
 		s.realContentDeltas++
+	}
+}
+
+// observeCache merges one usage frame's cache counters (§24.33 M195). A frame
+// without cache fields changes nothing; a frame with only one counter leaves
+// the other counter from an earlier frame intact.
+func (s *sseState) observeCache(u sseUsage) {
+	read, create, hasRead, hasCreate := u.cacheCounters()
+	if hasRead {
+		s.cacheRead, s.hasCache = read, true
+	}
+	if hasCreate {
+		s.cacheCreate, s.hasCache = create, true
 	}
 }
 

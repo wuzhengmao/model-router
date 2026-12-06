@@ -359,6 +359,10 @@ type Instance struct {
 	// The whole object is optional: without it the instance never takes part
 	// in a balance check and behaves exactly as before.
 	Balance *Balance `json:"balance,omitempty"`
+	// Sticky opts the instance into session affinity (§24.33 M188). Only
+	// sticky instances can be promoted to the front of a session's first-round
+	// candidate order; false keeps the 0.1.8 behavior exactly.
+	Sticky bool `json:"sticky,omitempty"`
 }
 
 // Balance declares how an instance's balance/quota is queried (§24.31 M153).

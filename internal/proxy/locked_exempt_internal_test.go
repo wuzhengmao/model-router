@@ -382,7 +382,7 @@ func TestUnlockClearsLockedPeriodCounters(t *testing.T) {
 func TestLockedUsesMappedModel(t *testing.T) {
 	locked := newLXJSONBackend(t, http.StatusOK, `{"ok":true}`)
 	handler := newStreamHandler(t, Options{},
-		lxAnthropicInstance(locked.server.URL, "locked", 5*time.Second, map[string]string{"sonnet": "deepseek-flash"}))
+		lxAnthropicInstance(locked.server.URL, "locked", 5*time.Second, map[string]string{"sonnet": "model-small"}))
 	lxLock(t, handler, protocolAnthropic, "locked")
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
@@ -391,8 +391,8 @@ func TestLockedUsesMappedModel(t *testing.T) {
 		t.Fatalf("request = %d, %v; want 200", status, err)
 	}
 	model, ok := requestModel([]byte(locked.lastBody()))
-	if !ok || model != "deepseek-flash" {
-		t.Errorf("upstream model = %q (usable=%v), want deepseek-flash; body %s", model, ok, locked.lastBody())
+	if !ok || model != "model-small" {
+		t.Errorf("upstream model = %q (usable=%v), want model-small; body %s", model, ok, locked.lastBody())
 	}
 }
 

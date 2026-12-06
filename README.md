@@ -4,8 +4,10 @@
 
 模型智能路由（`model-router`）是 OpenAI / Anthropic 兼容的**模型路由代理**——不转协议，只代理透传。
 
-> 当前版本：`0.1.8`（实例连通性测试与状态即时改写、MiniMax 国内供应商预设、余额与配额查询与配额耗尽自动禁用、上游非 2xx 分类处置、全候选失败后的补漏与原样错误透传、失败请求体取证、流式无内容超时、空签名归一化、锁定实例超时豁免与无内容转交、缺 thinking 补位、响应头前总预算与 hdr/conn 诊断埋点、监控页运维取消请求）
+> 当前版本：`0.1.10`（会话级路由锁定、WS 事件携带会话标识、实例级会话粘性与上游缓存观测、实例连通性测试与状态即时改写、MiniMax 国内供应商预设、余额与配额查询与配额耗尽自动禁用、上游非 2xx 分类处置、全候选失败后的补漏与原样错误透传、失败请求体取证、流式无内容超时、空签名归一化、锁定实例超时豁免与无内容转交、缺 thinking 补位、响应头前总预算与 hdr/conn 诊断埋点、监控页运维取消请求）
 > 需求：[docs/requirements.md](docs/requirements.md) ｜ 设计：[docs/design.md](docs/design.md) ｜ 测试：[docs/tests.md](docs/tests.md) ｜ 变更：[CHANGELOG.md](CHANGELOG.md)
+
+> **关于文档中的标识**：本文出现的实例名（`Demo`、`Dm`）、模型名（`model-*`、`mdl-*`）与 IP 地址（`192.0.2.x`，RFC 5737 文档专用网段）均为脱敏后的中性占位值，不对应任何真实部署。原始实测记录里的真实标识已替换为中性名（模型名均不长于原值），**测量数值、耗时、token 数、结论与因果分析均未改动**。
 
 ## 能力范围（M1 ～ M4）
 
@@ -21,9 +23,10 @@
   - 回退（R5）：都未命中 → 转发展开后的首条目，不改写。
 - **实例粒度回退降级（M4）**：每个协议下实例按配置顺序构成候选链；连接失败/超时自动在本次请求内回退到下一候选；连续失败 3 次转 `open`（默认 5 分钟后自动恢复），恢复完全由真实请求驱动。吞吐判定仅在「生成时长 >2s 且输出 >100 token」时进行，低于 `min_tokens_per_second` 记为失败（已发出的响应不回退、不打断）。
 - **余额与配额查询（可选）**：实例可声明 `balance` 对象查询订阅额度或预付余额；判定为耗尽时实例状态变为「配额耗尽」（`exhausted`）并自动跳过，查到有额度即自动恢复（见「余额与配额查询」）。
+- **实例级会话粘性（可选）**：实例可声明 `sticky: true`。网关按会话标识记住每个会话上次成功的实例，下一次请求若该实例仍可用（未锁定、非 `open`、非 `exhausted`）就把它提到候选首位；只影响首次尝试次序，不改变失败回退/补漏/熔断/锁定语义（见「会话粘性与上游缓存观测」）。
 - **透传**：方法、路径、查询串、请求体（别名/角色命中时仅改顶层 `model`）与非认证请求头原样转发；响应原样回传，SSE 逐块 flush。
 - **上游认证分离**：OpenAI 实例使用 `Authorization: Bearer <api_key>`，Anthropic 实例使用 `x-api-key: <api_key>`；客户端 token 永不外传。
-- **请求日志**：每个请求打印 `req_model`（客户端原始模型）、`model`（实际转发模型）、`client`（客户端标识，十一级识别）、`ip`（来源 IP）与 `total`/`ttft`/`in`/`out`/`gen`（`gen` 满足吞吐门槛才显示数值，否则 `n/a`）。
+- **请求日志**：每个请求打印 `req_model`（客户端原始模型）、`model`（实际转发模型）、`client`（客户端标识，十一级识别）、`ip`（来源 IP）与 `total`/`ttft`/`in`/`out`/`gen`（`gen` 满足吞吐门槛才显示数值，否则 `n/a`）。带会话标识的请求额外打印一行 `route session=... src=... sticky=... pin=... order=...`；成功行末尾附加上游缓存观测 `cache=read=<n> create=<n>`（无字段时 `cache=-`，只写日志，不进统计）。
 - **模型列表（路径决定格式）**：`GET /v1/models` 固定返回 OpenAI 格式（含可选能力字段），`GET /anthropic/v1/models` 固定返回 Anthropic 官方 schema；不调上游。
 - **Web 配置页 `/admin`**：可视化模式（回退参数输入框、OpenAI/Anthropic 双 tab、添加实例时先选供应商或自定义、实例卡片可拖动排序、测试连接、查询上游模型、勾选/手动填写）+ JSON 高级模式（含 `fallback` 与分组 `instances`；校验通过才可保存）。
 - **实时请求监控（M9）**：管理页「实时监控」页面通过 WebSocket（`GET /api/ws`）接收 AI 请求的 `start`/`chunk`/`retry`/`end` 事件，以一张表格展示状态、方法/路径、请求模型→实例/上游、token、耗时、TTFT 与速率，**每行**在最右侧绘制自己的 trunk 时间轴（横轴从 0 到该请求结束，块间空隙即 TTFT/卡顿，重试切换点用竖线标注）。连接后先收到 snapshot（已结束 100 条 + 进行中 ≤200 条），因此切页/刷新不会空白；「清空」只移除已完成的行、保留进行中的请求与连接。
@@ -71,10 +74,10 @@ M5 及之后（跨平台 CI/Docker）见需求文档第 6 节。
            "provider": "deepseek",
            "timeout": "15s",
            "roles": {
-             "sonnet": "deepseek-v4-flash",
-             "opus": "deepseek-v4-pro",
-             "fable": "deepseek-v4-pro",
-             "haiku": "deepseek-v4-flash",
+             "sonnet": "model-medium",
+             "opus": "model-large",
+             "fable": "model-large",
+             "haiku": "model-medium",
              "*": "deepseek-chat"
            }
          }
@@ -110,7 +113,7 @@ M5 及之后（跨平台 CI/Docker）见需求文档第 6 节。
      -d '{"model":"sonnet","max_tokens":64,"messages":[{"role":"user","content":"ping"}]}'
    ```
 
-   `model=sonnet` 命中角色映射，代理会改写为实例声明的实际模型（上例 `deepseek-v4-flash`）；也可直接发送 `claude-sonnet-4-5` 这类官方版本 ID（`claude-<role>-` 前缀）。Anthropic 入口也接受 `Authorization: Bearer <auth_token>`（双认证，Claude Code 等 SDK 只发 Bearer 时可用）。
+   `model=sonnet` 命中角色映射，代理会改写为实例声明的实际模型（上例 `model-medium`）；也可直接发送 `claude-sonnet-4-5` 这类官方版本 ID（`claude-<role>-` 前缀）。Anthropic 入口也接受 `Authorization: Bearer <auth_token>`（双认证，Claude Code 等 SDK 只发 Bearer 时可用）。
 
 ## 配置说明
 
@@ -145,6 +148,7 @@ M5 及之后（跨平台 CI/Docker）见需求文档第 6 节。
 | `timeout` | 否 | 连接/等待响应头超时，默认 `15s` |
 | `models` | 是 | 模型列表；去空去重、保留顺序；不得出现 `roles` |
 | `balance` | 否 | 余额/配额查询对象（见「余额与配额查询」）；缺省表示该实例不参与余额检查。`kind`（必填，`minimax_plan` 或 `deepseek`）、`url`（可选，覆盖默认端点）、`interval`（可选，默认 `5m`，`0` = 关闭周期轮询只保留手动刷新）；未知 `kind` 或未知子字段启动报错 |
+| `sticky` | 否 | 会话粘连开关，默认 `false`。为 `true` 时，同一会话上次成功的实例会在下一次请求中被提到候选首位（仅影响首次尝试次序，见「会话粘性与上游缓存观测」） |
 
 `instances.anthropic[]` 字段：
 
@@ -156,6 +160,7 @@ M5 及之后（跨平台 CI/Docker）见需求文档第 6 节。
 | `timeout` | 否 | 同上 |
 | `roles` | 是 | 角色→实际模型映射，键 ∈ `sonnet`/`opus`/`fable`/`haiku`/`*`，值非空；不得出现 `models` |
 | `balance` | 否 | 同上 |
+| `sticky` | 否 | 会话粘连开关，同上 |
 
 实例内不再有 `protocol` 字段（由所在分组决定）；出现即解析失败。旧 `instances` 数组形态会报错并提示迁移为分组结构；旧字段 `backends` / `matches` 等同样已废弃。
 
@@ -180,7 +185,7 @@ M5 及之后（跨平台 CI/Docker）见需求文档第 6 节。
         "api_key": "replace-with-your-minimax-subscription-key",
         "provider": "minimax",
         "timeout": "15s",
-        "models": ["MiniMax-M3"],
+        "models": ["model-beta"],
         "balance": {
           "kind": "minimax_plan",
           "interval": "5m"
@@ -217,6 +222,46 @@ M5 及之后（跨平台 CI/Docker）见需求文档第 6 节。
 - 测试不经过候选链：不改写模型、不降级、不补漏、不重试；整体超时取该实例 `timeout`（默认 15s，覆盖建连到读完流），锁定实例也不豁免。成功要求 2xx 且流正常结束（`message_stop` / `[DONE]`，或干净 EOF 且至少一个事件）。
 - 结论直接写回熔断：锁定实例只测不改；未锁定且成功 → 立即恢复正常并清除 `exhausted`；未锁定且失败 → 立即 `open`（`reason=test_failed`，单实例协议沿用「永不 open」）。
 - 测试**计入** `/api/stats`：`requests.total` 加一，按结果计入 `success` 或 `failed`，失败写入 `recentErrors`，实例行的 `requests`/`success`/`failed`、入/出 token、平均 TTFT 与平均 t/s 一并更新（上游返回 usage 时 token 会如实累计）。也可直接调用 `POST /api/instances/test`（`{"protocol":"openai","name":"<实例名>"}`）。
+
+### 会话粘性与上游缓存观测
+
+上游 prompt cache 由各服务商独立维护：同一会话一旦在多个上游之间漂移，缓存会全部 miss（实测同上游第二轮 `input 181 / cache_read 8448`，跨上游 `input 9453 / cache_read 128`）。因此网关提供**弱粘性**：只改同优先级候选的首次尝试次序，不引入负载均衡，也不改变任何失败回退语义。
+
+- 会话标识两级来源：① 请求头 `x-deepseek-harness-session-id`（dsh 每次调用都发）；② 请求体 `metadata.user_id` 内嵌 JSON 的 `session_id`（Claude Code 使用）。两者都没有时请求不参与粘性。日志只打印标识的 8 位哈希与来源：`src=header|metadata`。
+- 实例属性 `sticky: true` 才参与粘性，缺省 `false`；可视化配置页有「会话粘连（sticky）」勾选框，保存时原样保留。
+- 网关在进程内存中记住每个会话（按协议隔离）上次**成功**的实例：TTL 30 分钟、上限 2048 条，超出按最久未更新淘汰；只在成功时写入，失败候选不改记忆。重启或热重载后记忆清零。
+- 选路口径：记忆中的实例 `sticky=true` 且当前未被锁定、非 `open`、非 `exhausted`、且在本次候选链中 → 提到首轮候选首位，其余候选保持原相对顺序；任一条件不满足 → **完全按原链序**。
+  - 锁定优先于粘性：存在锁定实例时锁定实例恒排第一。
+  - 不切回：会话从 A 漂到 B 并成功后，即使 A 恢复也继续优先 B（缓存连续性优先于配置顺序）。
+  - 跨到 `sticky=false` 的实例后不据此提升：免费/优先实例恢复后自动回归配置顺序。
+  - 粘性只影响首次尝试次序；失败换下一个、§24.21 补漏、熔断计数、锁定转交、非 2xx 分类与超时判定全部不变。
+- **会话级路由锁定（§24.35）**：请求头 `x-model-router-pin: <实例名>` 把当前请求钉在指定实例上；实例名为空/纯空白/不存在返回 400 `invalid pinned instance`，实例熔断或配额耗尽返回 503 `pinned instance unavailable: <实例名> (<原因>)`，不切换、不补漏、不等待恢复。全局实例锁定优先于该头。pin 请求照常更新粘性记忆与熔断计数；`x-model-router-pin` 与 `x-deepseek-harness-session-id` 均不会转发上游。
+- 每个带会话标识的请求打印一行：`route session=<8位hex> src=<header|metadata> sticky=<hit:实例名|miss|off> pin=<none|实例名> order=<实例1,实例2,...>`。`order` 是本次首轮实际尝试顺序（不含补漏轮）。
+- 成功日志行追加缓存观测：`cache=read=<n> create=<n>`。Anthropic 取 `cache_read_input_tokens` / `cache_creation_input_tokens`（`message_start.message.usage` 或 `message_delta.usage`）；OpenAI 兼容取 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`（hit→read、miss→create）。缺字段打 `cache=-`，只出现一项时另一项打 `0`。这些数字**只写日志**，不进 `/api/stats`、不进 WS 事件、不改变入/出 token 口径。
+
+```json
+{
+  "instances": {
+    "anthropic": [
+      {
+        "name": "MiniMax",
+        "base_url": "https://api.minimax.cn/anthropic",
+        "api_key": "sk-...",
+        "sticky": true,
+        "roles": { "sonnet": "model-beta-1" }
+      },
+      {
+        "name": "DeepSeek",
+        "base_url": "https://api.deepseek.com/anthropic",
+        "api_key": "sk-...",
+        "roles": { "sonnet": "deepseek-chat" }
+      }
+    ]
+  }
+}
+```
+
+已知限制：记忆不落盘、不跨副本共享；上下文压缩后的第一次请求本身不会命中缓存；真的漂到另一个上游时那一次请求的缓存仍然会丢。
 
 ### 供应商预设
 
@@ -342,10 +387,10 @@ curl -sS http://127.0.0.1:18080/anthropic/v1/models -H "Authorization: Bearer <a
 | `/api/probe/models` | POST | `GET {base_url}/v1/models`（openai Bearer / anthropic x-api-key + version）；`provider` 命中 models_override 时改用 override 的 base_url/auth。返回 `{models:[...]}`；上游未实现该端点（404）时返回友好错误，引导手动输入 |
 | `/api/providers` | GET | 返回内置供应商清单（id/name/base_urls/models_override） |
 | `/api/stats` | GET | 返回统计快照（与 WS `stats` 帧的 `data` 同构，含累计值、分位数、实例与近期错误）；`instances[]` 每项含 `protocol`、`priority`、`state`（`closed`/`open`/`exhausted`/`locked`/`-`）、`locked`、`degradedSince`（毫秒时间戳，0 表示未降级）、`reason`、`current`（恒为 false，兼容保留），并保留兼容字段 `degraded`；声明了 `balance` 的实例另带 `balance` 字段（余额/配额快照） |
-| `/api/instances/lock` | POST | `{"protocol":"openai","name":"MTI"}`：锁定该实例；该协议其余实例显示为 `-`，熔断计数暂停，全部请求发往被锁定实例；重复锁定幂等返回 200 |
+| `/api/instances/lock` | POST | `{"protocol":"openai","name":"DeepSeek"}`：锁定该实例；该协议其余实例显示为 `-`，熔断计数暂停，全部请求发往被锁定实例；重复锁定幂等返回 200 |
 | `/api/instances/unlock` | POST | `{"protocol":"openai"}`：解除锁定，该协议全部实例状态清零、重新计数，之后按候选链第一个 `closed` 实例选路 |
-| `/api/instances/balance` | POST | `{"protocol":"openai","name":"MTI"}`：同步查询余额/配额并返回 `{"instances":[{name,protocol,kind,state,balance}]}`；`name` 可省略（该协议下全部声明了 balance 的实例）；协议非法 400，实例不存在或未声明 balance 404 |
-| `/api/instances/test` | POST | `{"protocol":"openai","name":"MTI"}`：直连该实例发带约 10K 上下文的流式探测并同步写回熔断，返回 `{name,protocol,ok,status,durationMs,state,balance?,error}`；测试不经过候选链，超时取实例 `timeout`（锁定实例也不豁免）；计入 `/api/stats` 并按结果计成功/失败；协议非法 400，实例不存在 404 |
+| `/api/instances/balance` | POST | `{"protocol":"openai","name":"DeepSeek"}`：同步查询余额/配额并返回 `{"instances":[{name,protocol,kind,state,balance}]}`；`name` 可省略（该协议下全部声明了 balance 的实例）；协议非法 400，实例不存在或未声明 balance 404 |
+| `/api/instances/test` | POST | `{"protocol":"openai","name":"DeepSeek"}`：直连该实例发带约 10K 上下文的流式探测并同步写回熔断，返回 `{name,protocol,ok,status,durationMs,state,balance?,error}`；测试不经过候选链，超时取实例 `timeout`（锁定实例也不豁免）；计入 `/api/stats` 并按结果计成功/失败；协议非法 400，实例不存在 404 |
 | `/api/stats/clear` | POST | 清零累计统计与近期错误并立即落盘；不影响 100 条请求快照 |
 | `/api/monitor/clear` | POST | 清空后端最近 100 条请求快照；不影响累计统计 |
 | `/api/ws` | GET（WebSocket） | 快照 + 统计 + 实时监控事件流（`start`/`chunk`/`retry`/`end`）；认证同管理面，另接受 `?user=&password=` 回退。旧 `/api/monitor` 已删除（404） |
