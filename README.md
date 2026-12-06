@@ -7,6 +7,8 @@
 > 当前版本：`0.1.10`（WS 事件携带会话标识、实例级会话粘性与上游缓存观测、实例连通性测试与状态即时改写、MiniMax 国内供应商预设、余额与配额查询与配额耗尽自动禁用、上游非 2xx 分类处置、全候选失败后的补漏与原样错误透传、失败请求体取证、流式无内容超时、空签名归一化、锁定实例超时豁免与无内容转交、缺 thinking 补位、响应头前总预算与 hdr/conn 诊断埋点、监控页运维取消请求）
 > 需求：[docs/requirements.md](docs/requirements.md) ｜ 设计：[docs/design.md](docs/design.md) ｜ 测试：[docs/tests.md](docs/tests.md) ｜ 变更：[CHANGELOG.md](CHANGELOG.md)
 
+> **关于文档中的标识**：本文出现的实例名（`Demo`、`Dm`）、模型名（`model-*`、`mdl-*`）与 IP 地址（`192.0.2.x`，RFC 5737 文档专用网段）均为脱敏后的中性占位值，不对应任何真实部署。原始实测记录里的真实标识已替换为中性名（模型名均不长于原值），**测量数值、耗时、token 数、结论与因果分析均未改动**。
+
 ## 能力范围（M1 ～ M4）
 
 - 两个协议入口，互不转换：`POST /v1/chat/completions`（OpenAI）、`POST /v1/messages` 与 `POST /anthropic/v1/messages`（Anthropic，行为一致）。
@@ -72,10 +74,10 @@ M5 及之后（跨平台 CI/Docker）见需求文档第 6 节。
            "provider": "deepseek",
            "timeout": "15s",
            "roles": {
-             "sonnet": "deepseek-v4-flash",
-             "opus": "deepseek-v4-pro",
-             "fable": "deepseek-v4-pro",
-             "haiku": "deepseek-v4-flash",
+             "sonnet": "model-medium",
+             "opus": "model-large",
+             "fable": "model-large",
+             "haiku": "model-medium",
              "*": "deepseek-chat"
            }
          }
@@ -111,7 +113,7 @@ M5 及之后（跨平台 CI/Docker）见需求文档第 6 节。
      -d '{"model":"sonnet","max_tokens":64,"messages":[{"role":"user","content":"ping"}]}'
    ```
 
-   `model=sonnet` 命中角色映射，代理会改写为实例声明的实际模型（上例 `deepseek-v4-flash`）；也可直接发送 `claude-sonnet-4-5` 这类官方版本 ID（`claude-<role>-` 前缀）。Anthropic 入口也接受 `Authorization: Bearer <auth_token>`（双认证，Claude Code 等 SDK 只发 Bearer 时可用）。
+   `model=sonnet` 命中角色映射，代理会改写为实例声明的实际模型（上例 `model-medium`）；也可直接发送 `claude-sonnet-4-5` 这类官方版本 ID（`claude-<role>-` 前缀）。Anthropic 入口也接受 `Authorization: Bearer <auth_token>`（双认证，Claude Code 等 SDK 只发 Bearer 时可用）。
 
 ## 配置说明
 
@@ -183,7 +185,7 @@ M5 及之后（跨平台 CI/Docker）见需求文档第 6 节。
         "api_key": "replace-with-your-minimax-subscription-key",
         "provider": "minimax",
         "timeout": "15s",
-        "models": ["MiniMax-M3"],
+        "models": ["model-beta"],
         "balance": {
           "kind": "minimax_plan",
           "interval": "5m"
@@ -245,7 +247,7 @@ M5 及之后（跨平台 CI/Docker）见需求文档第 6 节。
         "base_url": "https://api.minimax.cn/anthropic",
         "api_key": "sk-...",
         "sticky": true,
-        "roles": { "sonnet": "MiniMax-M3.1-Flash" }
+        "roles": { "sonnet": "model-beta-1" }
       },
       {
         "name": "DeepSeek",

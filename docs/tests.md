@@ -1,5 +1,7 @@
 # model-router 测试用例（M1 ～ M6）
 
+> **关于文档中的标识**：本文出现的实例名（`Demo`、`Dm`）、模型名（`model-*`、`mdl-*`）与 IP 地址（`192.0.2.x`，RFC 5737 文档专用网段）均为脱敏后的中性占位值，不对应任何真实部署。原始实测记录里的真实标识已替换为中性名（模型名均不长于原值），**测量数值、耗时、token 数、结论与因果分析均未改动**。
+
 > 对应需求：[requirements.md](requirements.md)（FR-4、§7、§8、§9）；设计：[design.md](design.md)。
 
 ## 1. 测试策略
@@ -127,7 +129,7 @@ bash build.sh
 | UT-138 | `GET /api/providers` | `TestProvidersAPI` | 鉴权、清单、非 GET | 401；200 返回 11 项（含 deepseek override）；POST 405 |
 | UT-139 | probe/models provider | `TestProbeModelsWithProvider` | openai+provider=deepseek（无该协议 override）走请求 base_url；未知 provider | 走 mock base_url 并返回模型；未知 provider 400 |
 | UT-140 | 配置 provider 透传 | `TestSaveRoundTrip` / `TestLoadAppliesDefaults` | provider 的归一化、保存往返 | provider 保留为小写 id |
-| UT-141 | probe/models 能力字段兼容 | `TestProbeModelsCapabilities` | DeepSeek 真实响应夹具（`context_window`/`max_output_tokens`/`input_modalities`/`effort`）；其余别名（`context_length`/`contextWindow`/`maxTokens`/`maxOutputTokens`/`max_completion_tokens`/`top_provider`/`limit`/`reasoning`）；Anthropic 官方字段与别名并存；MTI 无元数据条目 | flash：窗口 1048576、输出 393216、`image_input:true`、`thinking:true`；pro：`input_modalities` 仅 text → `image_input:false`；官方字段优先；无元数据时省略 `capabilities` 且 `models` 正常 |
+| UT-141 | probe/models 能力字段兼容 | `TestProbeModelsCapabilities` | DeepSeek 真实响应夹具（`context_window`/`max_output_tokens`/`input_modalities`/`effort`）；其余别名（`context_length`/`contextWindow`/`maxTokens`/`maxOutputTokens`/`max_completion_tokens`/`top_provider`/`limit`/`reasoning`）；Anthropic 官方字段与别名并存；Demo 无元数据条目 | flash：窗口 1048576、输出 393216、`image_input:true`、`thinking:true`；pro：`input_modalities` 仅 text → `image_input:false`；官方字段优先；无元数据时省略 `capabilities` 且 `models` 正常 |
 
 ## 10. 验收对照（§10.7）
 
@@ -276,7 +278,7 @@ go test -race ./internal/proxy
 
 | 编号 | 用例 | 入口 | 覆盖点 | 预期 |
 |---|---|---|---|---|
-| UT-501 | 日志字段与顺序 | `TestRequestLogFormat` | `req_model="opus[1m]"` / `model="deepseek-v4-pro"` / `(anthropic)` / `client=claude-code/2.1.323` / `ip=203.0.113.9` / `total` / `ttft` / `in=31` / `out=300` / `gen=n/a` | 字段齐全且顺序固定（`req_model` → `model` → 协议 → `client` → `ip` → `total` → `ttft` → `in` → `out` → `gen`） |
+| UT-501 | 日志字段与顺序 | `TestRequestLogFormat` | `req_model="opus[1m]"` / `model="model-large"` / `(anthropic)` / `client=claude-code/2.1.323` / `ip=203.0.113.9` / `total` / `ttft` / `in=31` / `out=300` / `gen=n/a` | 字段齐全且顺序固定（`req_model` → `model` → 协议 → `client` → `ip` → `total` → `ttft` → `in` → `out` → `gen`） |
 | UT-502 | 客户端识别十一级规则 | `TestClientIdentification` | `claude-cli/2.1.323 ...`、仅 `X-Claude-Code-Session-Id`、`anthropic-beta` 含 `claude-code`、`OpenAI/Python`、`OpenAI/NodeJS`、`Anthropic/JS`、`Anthropic/Python`、`dsh`、`curl/`、其他 UA 截断、无 UA | 分别得到 `claude-code/2.1.323`、`claude-code`（×2）、`openai-python`、`openai-node`、`anthropic-js`、`anthropic-python`、`dsh`、`curl`、UA 前缀、`unknown` |
 | UT-503 | 来源 IP | `TestClientIP` | `X-Forwarded-For: 203.0.113.9, 10.0.0.1`；`X-Forwarded-For: unknown`；无 XFF | 取首段；回退 `RemoteAddr` 去端口（`127.0.0.1`） |
 | UT-504 | 401 也打日志且不含密钥 | `TestAuthFailureIsLoggedWithoutSecrets` | 无凭据请求 + UA + XFF | 401；日志含 `req_model="n/a"`、`model="n/a"`、`client`、`ip`，不含 service token / api_key |
@@ -359,7 +361,7 @@ go test -race ./internal/proxy
   - 上游返回 `max_input_tokens` / `max_tokens` / `capabilities.*.supported` → 响应保留原样 `models`，并新增 `capabilities` 映射（显式 `false` 保留；`0`/负数与无元数据模型不输出）。
   - 上游没有任何能力元数据 → 响应省略 `capabilities` 字段，`models` 形状不变（向后兼容）。
   - 能力元数据类型异常 → 仅忽略能力映射，`models` 仍正常返回（best-effort）。
-  - OpenAI/DeepSeek 风格字段：`context_window` / `max_output_tokens` / `input_modalities` / `effort` 等自动带出窗口与模态；`input_modalities` 不含某模态时为显式 `false` 而非未声明；Anthropic 官方字段与别名并存时官方字段优先；仅 `id`/`object` 的无元数据模型（MTI）不产生能力条目，`capabilities` 省略、`models` 正常返回。
+  - OpenAI/DeepSeek 风格字段：`context_window` / `max_output_tokens` / `input_modalities` / `effort` 等自动带出窗口与模态；`input_modalities` 不含某模态时为显式 `false` 而非未声明；Anthropic 官方字段与别名并存时官方字段优先；仅 `id`/`object` 的无元数据模型（Demo）不产生能力条目，`capabilities` 省略、`models` 正常返回。
 - 配置往返：UT-019（`role_names`）、UT-020（`model_capabilities`）覆盖 `config.Parse` / `Marshal` 与 `PUT /api/config` 写回。
 - 执行：`go test -race ./internal/proxy -run TestProbeModelsCapabilities`。
 
@@ -531,7 +533,7 @@ go test ./... -race -count=1
 | UT-714 | 清空保留进行中与连接（B5） | 真实 Chrome，先有已完成 + 进行中行，点 `#monitor-clear` | 行数/状态、`window.__modelRouterMonitor.ws.readyState`、连接状态 | 只保留进行中行；`readyState=1`；状态「已连接」 |
 | UT-715 | 记住密码写入 / 刷新自动连接 / 取消删除（B6） | 真实 Chrome，勾选 `#monitor-remember` 后连接、刷新、进入监控、取消勾选 | `localStorage['model-router.monitor.cred']`；刷新后输入框/复选框；自动连接；取消后删除 | 连接成功后 localStorage 有凭据；刷新后自动填入并自动连接；取消勾选后键删除、密码框清空 |
 | UT-716 | 不勾选不落盘（B7） | 真实 Chrome，未勾选记住密码连接成功 | localStorage 键 | 不存在 |
-| UT-717 | 1600×1019 无截断/无横滚（B8） | 真实 Chrome，真实长模型名 `claude-sonnet-5`、`deepseek-v4-pro`、`deepseek-v4.1-flash`，数字 `524288`/`999` | 所有模型/数字单元格 `scrollWidth <= clientWidth`；`.req-list.scrollWidth <= clientWidth`；时间轴列宽 | 零截断；表格无横向滚动；时间轴列约 642px |
+| UT-717 | 1600×1019 无截断/无横滚（B8） | 真实 Chrome，真实长模型名 `claude-sonnet-5`、`model-large`、`model-large-1`，数字 `524288`/`999` | 所有模型/数字单元格 `scrollWidth <= clientWidth`；`.req-list.scrollWidth <= clientWidth`；时间轴列宽 | 零截断；表格无横向滚动；时间轴列约 642px |
 | UT-718 | 1000×900 窄屏（B9） | 真实 Chrome | 页面 `documentElement.scrollWidth`；`.req-list` 内部 `scrollWidth/clientWidth` 与 `overflow-x` | 页面宽 1000；容器内部可横滚（1100 > 922） |
 | UT-719 | 构建/静态检查（B10） | 命令行 | `go build ./...`、`go vet ./...`、`gofmt -l`、`go test ./... -race -count=1` | 全绿；`internal/proxy`、`internal/web` 无 gofmt 输出 |
 | UT-720 | 清空后量程重算 | 真实 Chrome / `window.__modelRouterMonitor.axisSpan` | 清空已完成行后剩余进行中的量程 | 量程按剩余请求重算（截图中 5.81s → 1.89s） |
@@ -574,7 +576,7 @@ node .claude-runs/m9-monitor2/acceptance.js
 
 | 编号 | 用例 | 入口/方法 | 覆盖点 | 预期 |
 |---|---|---|---|---|
-| UT-723 | C1 两行文本不裁切 | 真实 Chrome，`claude-sonnet-5`/`MTI/mti-flash`、`deepseek-v4-pro`/`DeepSeek/deepseek-v4-pro` | 每行 route/path 单元格两行 span 相对 td 的上下留白；td.scrollHeight/clientHeight；computed overflow | 上下各 ≥1px；scrollHeight ≤ clientHeight；overflow visible |
+| UT-723 | C1 两行文本不裁切 | 真实 Chrome，`claude-sonnet-5`/`Dm/mdl-flash`、`model-large`/`DeepSeek/model-large` | 每行 route/path 单元格两行 span 相对 td 的上下留白；td.scrollHeight/clientHeight；computed overflow | 上下各 ≥1px；scrollHeight ≤ clientHeight；overflow visible |
 | UT-724 | C2 行高预算 | 真实 Chrome | 每行 `getBoundingClientRect().height` | ≤34px（实测 33px） |
 | UT-725 | C3 无横向滚动/零截断 | 真实 Chrome 1600×1019、1000×900 | documentElement.scrollWidth；全部单元格 scrollWidth/clientWidth | 两视口页面不横滚；1600 下全部单元格零截断 |
 | UT-726 | C4 空态高度 | 真实 Chrome 1600×1019，清空后 | `#monitor-pane > .card` 高度 | ≤200px（实测 177px） |
@@ -602,7 +604,7 @@ node .claude-runs/m9-monitor2/acceptance.js
 
 | 编号 | 检查项 | 环境 | 测量方法 | 判定阈值 |
 |---|---|---|---|---|
-| UT-730 | C1 等待段宽度与 title | 真实 Chrome 1600×1019，容器内真实 MTI/Claude Code 流式请求（该行已收 ≥3 个 trunk） | 读取该行 `.tl-wait` 的 `getBoundingClientRect().width` 与轨道宽度，计算 `waitPct = width / trackWidth × 100`；对照 `firstRelMs / displaySpan × 100`；读取 `title` 文本 | `waitPct` 与理论值误差 ≤2%；`title` 含「等待」；实测首块 135ms / 3000ms → `waitPct 4.5 == waitExpectedPct 4.5`，`title="等待首包 135 ms"` |
+| UT-730 | C1 等待段宽度与 title | 真实 Chrome 1600×1019，容器内真实 Demo/Claude Code 流式请求（该行已收 ≥3 个 trunk） | 读取该行 `.tl-wait` 的 `getBoundingClientRect().width` 与轨道宽度，计算 `waitPct = width / trackWidth × 100`；对照 `firstRelMs / displaySpan × 100`；读取 `title` 文本 | `waitPct` 与理论值误差 ≤2%；`title` 含「等待」；实测首块 135ms / 3000ms → `waitPct 4.5 == waitExpectedPct 4.5`，`title="等待首包 135 ms"` |
 | UT-731 | C2 等待段配色 | 同上 | `getComputedStyle(.tl-wait).backgroundColor` 与同请求 `.tl-block` 的 `backgroundColor` 对比 | 两者不相等且肉眼可区分；实测 wait `rgb(251, 191, 36)`、block `rgb(91, 140, 255)` |
 | UT-732 | C3 零 trunk 失败行等待段覆盖 | 真实 Chrome：真实失败行（500，0 chunk）+ 注入受控 3000ms 零 trunk 行 | 失败行 `.tl-wait` 宽度百分比 vs `durationMs / displaySpan × 100`；受控 3000ms 行（量程 3s）的 `.tl-wait` 宽度百分比与 `title` | 真实失败行 `waitPct == durationPct`（实测 1.37 == 1.37）；受控行 `waitPct = 100%`（±2%），`title="等待首包 3000 ms"` |
 | UT-733 | C4 表头量程文本 | 真实 Chrome | 读取表头第 11 列 `#monitor-axis-title` 文本；检查该列是否出现「时间轴」「trunk」字样 | 文本匹配 `0s – <N>s` 且 N 为整数、`N ≥ ceil(表中最大耗时/1000)`；无「时间轴」「trunk」；实测 `"0s – 3s"`（最大耗时 2948ms） |
@@ -617,7 +619,7 @@ node .claude-runs/m9-monitor2/acceptance.js
 
 ### 26.2 验收对照（C1–C12）
 
-证据统一引用 `.claude-runs/m9-monitor3/acceptance-measurements.json`（2026-11-16T01:04:39Z，`http://127.0.0.1:18080`）；C1/C2/C4/C5/C8/C10/C11/C12 与截图来自容器真实 MTI/Claude Code 流量，C3/C6/C7 在真实页面注入受控时长/时间戳，走同一套渲染代码。
+证据统一引用 `.claude-runs/m9-monitor3/acceptance-measurements.json`（2026-11-16T01:04:39Z，`http://127.0.0.1:18080`）；C1/C2/C4/C5/C8/C10/C11/C12 与截图来自容器真实 Demo/Claude Code 流量，C3/C6/C7 在真实页面注入受控时长/时间戳，走同一套渲染代码。
 
 | 验收项 | 对应验证 |
 |---|---|
@@ -630,7 +632,7 @@ node .claude-runs/m9-monitor2/acceptance.js
 | C7 小数位变化不抖动、跨秒重绘 | UT-736；3020/3080/3990ms 均为 `0s – 4s` + `[0s,1s,2s,3s,4s]`；4010ms 变为 `0s – 5s` + `[0s,2s,4s,5s]`、`axisSpan=5000` |
 | C8 两档视口无裁切、刻度不重叠 | UT-737；1600×1019 `docWidth=1600`、timeline cell `654/654`；1000×900 `docWidth=1000`、cell `304/304`、track `292/292`，两档 `tickOverlap=false` |
 | C9 build/vet/gofmt/test | UT-738；本轮复跑 `go build`/`go vet` 退出码 0、`gofmt -l` 无输出、`go test ./... -race -count=1` 全绿（`internal/proxy` 45.2s） |
-| C10 Σ deltaTokens == outTokens | UT-739；`deltas` 为 20 个 0 + 末块 40，`deltaSum 40 == cumTokens 40 == outTokens 40`，`nonZeroDeltas=1`。真实 MTI 只在末尾 `message_delta` 上报 usage，非零仅出现在末块（D-M9-25），不出现「除首块外恒为 0」 |
+| C10 Σ deltaTokens == outTokens | UT-739；`deltas` 为 20 个 0 + 末块 40，`deltaSum 40 == cumTokens 40 == outTokens 40`，`nonZeroDeltas=1`。真实 Demo 只在末尾 `message_delta` 上报 usage，非零仅出现在末块（D-M9-25），不出现「除首块外恒为 0」 |
 | C11 块高度随 Δ 缩放、≥8 的块顶满 | UT-740；`blockHeights` 最小 6.39px（Δ0，40% × 16px）、最大 16px（Δ40），`ge8BlockHeights=[{delta:40,height:16}]` |
 | C12 块 title 含「距请求开始」 | UT-741；`titlesHaveDistance=true`，样例 `"#0 · 359 B · Δ0 tokens · 累计 0 · 距请求开始 135 ms"`、`"#20 · 418 B · Δ40 tokens · 累计 40 · 距请求开始 901 ms"` |
 
@@ -704,7 +706,7 @@ E1–E5（时间轴对齐/表头图例/客户端列）、E10–E11（四页主�
 | Y5a 无 token 高度路径 | UT-767 |
 | Y6 回归/静态检查 | UT-768 |
 
-说明：本轮真实请求使用 `model: claude-sonnet-5` 走 `/anthropic/v1/messages`；按容器配置的实例顺序由 MTI（`mti-flash`）承接（首个 anthropic 实例），而非 DeepSeek。MTI 返回了 300 条 `content_block_delta`（含 141 条 `thinking_delta`、158 条 `text_delta`、1 条 `signature_delta`），满足“真实流式、输出 ≥100 tokens”的判定条件；若必须指定 DeepSeek，需要调整实例顺序或降级 MTI，属于环境选择而非实现差异。
+说明：本轮真实请求使用 `model: claude-sonnet-5` 走 `/anthropic/v1/messages`；按容器配置的实例顺序由 Demo（`mdl-flash`）承接（首个 anthropic 实例），而非 DeepSeek。Demo 返回了 300 条 `content_block_delta`（含 141 条 `thinking_delta`、158 条 `text_delta`、1 条 `signature_delta`），满足“真实流式、输出 ≥100 tokens”的判定条件；若必须指定 DeepSeek，需要调整实例顺序或降级 Demo，属于环境选择而非实现差异。
 
 ## 29. 第六轮：tooltip 开始时间、自适应高度、快照完整化、OpenAI 判据（§24.9 Z1–Z6）
 
@@ -732,11 +734,11 @@ E1–E5（时间轴对齐/表头图例/客户端列）、E10–E11（四页主�
 | Z4a | UT-773；真实流式请求切到 `/admin/` 再回 `/admin/monitor`：绿块 125 → 125，块数 128 → 128，`chunksList` 存在 |
 | Z4b | UT-773；完整刷新后同一行绿块仍为 125，`chunksList` 的 `contentDeltas` 求和 300，等于该请求 SSE 的 `content_block_delta` 条数 300；至少一个块 `contentDeltas > 0` |
 | Z4c | UT-771；500 块 → 400 块，合成块 seq=250、时间跨度 [200ms,301ms]、bytes/content/delta 总和与原始一致 |
-| Z5a | UT-773；真实 OpenAI 协议流（`POST /v1/chat/completions`，模型 `mti-pro`，92,780 B）：174 块、绿块 173（99.4% > 50%） |
+| Z5a | UT-773；真实 OpenAI 协议流（`POST /v1/chat/completions`，模型 `mdl-pro`，92,780 B）：174 块、绿块 173（99.4% > 50%） |
 | Z5b | UT-769 + UT-773；单测逐事件 `role/空 delta/finish_reason/[DONE]/keep-alive` 均 0；真实流 294 个内容事件、1 个 `finish_reason`、1 个 `[DONE]`、0 条解析失败，Σ 块 `contentDeltas` = 294 = 内容事件数（证明 finish/[DONE] 未计数），首 trunk 为 0；末 trunk 因上游把 3~5 个内容事件与 `finish_reason`/`[DONE]` 合并写出而为正（见 D-M10-29） |
 | Z6 | UT-774 |
 
-> §24.10 A3 修正：OpenAI 协议的验收样本模型必须取自 `GET /v1/models` 的真实上游模型名（本环境为 `mti-pro`）。原 §24.9 样本 `claude-sonnet-5` 只适用于 Anthropic 角色入口；传给 `/v1/chat/completions` 会被原样透传并得到上游 503 `model_not_found`，不能作为 OpenAI 验收样本。
+> §24.10 A3 修正：OpenAI 协议的验收样本模型必须取自 `GET /v1/models` 的真实上游模型名（本环境为 `mdl-pro`）。原 §24.9 样本 `claude-sonnet-5` 只适用于 Anthropic 角色入口；传给 `/v1/chat/completions` 会被原样透传并得到上游 503 `model_not_found`，不能作为 OpenAI 验收样本。
 
 ## 30. 第七轮：OpenAI 模型语义、统计落盘、数值可读化（§24.10 A/B/C）
 
@@ -785,8 +787,8 @@ E1–E5（时间轴对齐/表头图例/客户端列）、E10–E11（四页主�
 
 | 验收项 | 证据 |
 |---|---|
-| G1 | `/v1/models` 返回 `mti-pro, mti-flash, deepseek-v4-pro, deepseek-v4.1-flash, qwen3.8-flash, deepseek-flash`，与配置并集顺序一致；`owned_by` 与首个声明实例名一致；无 `claude-*` |
-| G2 | `mti-pro` 请求 200；`claude-sonnet-5` 返回上游 503 `model_not_found ... No available channel for model claude-sonnet-5`，原样透传 |
+| G1 | `/v1/models` 返回 `mdl-pro, mdl-flash, model-large, model-large-1, model-alpha, model-small`，与配置并集顺序一致；`owned_by` 与首个声明实例名一致；无 `claude-*` |
+| G2 | `mdl-pro` 请求 200；`claude-sonnet-5` 返回上游 503 `model_not_found ... No available channel for model claude-sonnet-5`，原样透传 |
 | G3 | 既有 Anthropic 路由/角色映射测试全绿 |
 | G4 | B3a–B3f 全过 |
 | G5 | C4a–C4g 全过 |
@@ -1087,7 +1089,7 @@ E1–E5（时间轴对齐/表头图例/客户端列）、E10–E11（四页主�
 | UT-894 | M15da 全部失败时透传最后一次真实响应 | `TestLockedFailureAllPeersFailForwardsLast` | 锁定实例与其余实例均返回 400：客户端收到锁定实例最后一次 400 与原始响应体；调用次数 2/1（锁定、其余、锁定最终重试）；锁定实例失败数 0、其余实例失败数 1 |
 | UT-895 | M15cv 锁定成功时其余实例零调用 | `TestLockedSuccessSkipsPeers` | 锁定实例 200、其余实例 200：客户端拿到锁定实例响应；调用次数 1/0 |
 | UT-896 | M15cw 解锁清零且锁定期间失败不追溯 | `TestUnlockClearsLockedPeriodCounters` | 阈值 1：锁定实例 400 不计数、其余实例 400 计 1；`unlock()` 后两个实例的 `consecutiveFailures` 与 `degradedUntil` 均归零 |
-| UT-897 | M15cx 锁定场景使用映射模型名 | `TestLockedUsesMappedModel` | 锁定实例 `roles={"sonnet":"deepseek-flash"}`，客户端发 `claude-sonnet-5`：上游收到的 body 中 `model` 为 `deepseek-flash` |
+| UT-897 | M15cx 锁定场景使用映射模型名 | `TestLockedUsesMappedModel` | 锁定实例 `roles={"sonnet":"model-small"}`，客户端发 `claude-sonnet-5`：上游收到的 body 中 `model` 为 `model-small` |
 | UT-898 | M15cy 锁定与补漏映射完全一致 | `TestLockedAndFallbackMappingAgree` | 12 个子用例：`*`/`sonnet`/`fable`/`opus`/`haiku` 五种角色 × 有无能力申明，另加精确模型与无映射；`lockedCandidate` 与 `fallbackCandidate` 的 model/rewrite 相同；无映射时 `fallbackCandidate` 为 nil、`lockedCandidate` 保持原模型名且 `rewrite=false` |
 | UT-899 | M15db/M15dc 无内容立即转交且不依赖超时 | `TestLockedHandoffBeforeContent` | 锁定实例首次 400、第二次返回完整内容流；非锁定实例只发 `message_start`+`ping`，其 `timeout=10min`：网关立即关闭该上游（请求耗时 <2s），客户端只收到锁定实例的完整 payload；调用次数 2/1；非锁定上游请求 context 被取消 |
 | UT-900 | M94d 转交只发生一次 | `TestLockedHandoffHappensOnce` | 锁定实例两次均 400；非锁定实例只发 `ping`：流程为锁定 400 → 非锁定中断 → 锁定最终 400，客户端收到最后一次 400；调用次数 2/1，不再回到非锁定实例 |

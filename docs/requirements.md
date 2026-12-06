@@ -1,5 +1,7 @@
 # 需求规格说明书（model-router）
 
+> **关于文档中的标识**：本文出现的实例名（`Demo`、`Dm`）、模型名（`model-*`、`mdl-*`）与 IP 地址（`192.0.2.x`，RFC 5737 文档专用网段）均为脱敏后的中性占位值，不对应任何真实部署。原始实测记录里的真实标识已替换为中性名（模型名均不长于原值），**测量数值、耗时、token 数、结论与因果分析均未改动**。
+
 > 本文档由产品经理（主代理）规格化编写，是需求侧的单一事实来源。
 > 设计文档（`docs/design.md`）与测试用例（`docs/tests.md`）由 Claude Code 编写。
 > 版本规则、分支规则、提交规则见 `AGENTS.local.md`。
@@ -192,14 +194,14 @@ OpenAI 入口映射保持 M1 不变（401 `invalid_request_error` + `missing_api
 
 ### 7.7 模型别名映射（`matches` 字段，M2 增量）
 
-为让客户端使用习惯的模型名（如 `claude-sonnet-4-5`）映射到后端真实模型（如 `deepseek-v4-flash`），`backend` 新增可选字段 `matches`（字符串数组）。
+为让客户端使用习惯的模型名（如 `claude-sonnet-4-5`）映射到后端真实模型（如 `model-medium`），`backend` 新增可选字段 `matches`（字符串数组）。
 
 ```json
 {
   "protocol": "anthropic",
   "base_url": "https://api.deepseek.com/anthropic",
   "api_key": "...",
-  "model": "deepseek-v4-flash",
+  "model": "model-medium",
   "matches": ["claude-sonnet-4-5", "claude-sonnet-4"],
   "timeout": "15s"
 }
@@ -227,7 +229,7 @@ OpenAI 入口映射保持 M1 不变（401 `invalid_request_error` + `missing_api
   "protocol": "anthropic",
   "base_url": "https://api.deepseek.com/anthropic",
   "api_key": "...",
-  "model": "deepseek-v4-flash",
+  "model": "model-medium",
   "roles": ["sonnet", "haiku"],
   "timeout": "15s"
 }
@@ -391,7 +393,7 @@ OpenAI 入口映射保持 M1 不变（401 `invalid_request_error` + `missing_api
       "base_url": "https://api.deepseek.com",
       "api_key": "sk-...",
       "timeout": "15s",
-      "models": ["deepseek-v4-flash", "deepseek-v4-pro"]
+      "models": ["model-medium", "model-large"]
     },
     {
       "protocol": "anthropic",
@@ -399,11 +401,11 @@ OpenAI 入口映射保持 M1 不变（401 `invalid_request_error` + `missing_api
       "api_key": "sk-...",
       "timeout": "15s",
       "roles": {
-        "sonnet": "deepseek-v4-flash",
-        "opus": "deepseek-v4-pro",
-        "fable": "deepseek-v4-pro",
-        "haiku": "deepseek-v4-flash",
-        "*": "deepseek-v4-flash"
+        "sonnet": "model-medium",
+        "opus": "model-large",
+        "fable": "model-large",
+        "haiku": "model-medium",
+        "*": "model-medium"
       }
     }
   ]
@@ -538,7 +540,7 @@ OpenAI 入口映射保持 M1 不变（401 `invalid_request_error` + `missing_api
 
 - `go build`/`go vet`/`go test` 退出码 0。
 - 单测：`providers` 清单完整性（11 个 + id 唯一）；`Instance.provider` 校验（合法/非法/空）；`probe/models` 的 override 分支（DeepSeek anthropic 走 openai base_url + bearer）；无 override 时走原逻辑；`GET /api/providers` 返回清单。
-- 端到端（主代理补）：`GET /api/providers` 返回 11 供应商；真实 DeepSeek anthropic 实例「查询模型」从 `https://api.deepseek.com/v1/models` 拉到 `deepseek-flash`/`deepseek-v4-pro`；UI 选择框 + base_url 自动带入 + 自定义手动填。
+- 端到端（主代理补）：`GET /api/providers` 返回 11 供应商；真实 DeepSeek anthropic 实例「查询模型」从 `https://api.deepseek.com/v1/models` 拉到 `model-small`/`model-large`；UI 选择框 + base_url 自动带入 + 自定义手动填。
 - README/CHANGELOG/design/tests 同步；`-version` 仍 `0.0.1-rc`。
 
 ## §11 M4 回退降级（实例粒度）
@@ -954,7 +956,7 @@ M4 验收后，用户要求两点配置结构修正：
 示例：
 
 ```
-POST /v1/messages -> model="deepseek-v4-flash" (anthropic) total=2.82s ttft=0.71s in=31 out=300 gen=142 t/s
+POST /v1/messages -> model="model-medium" (anthropic) total=2.82s ttft=0.71s in=31 out=300 gen=142 t/s
 POST /v1/chat/completions -> model="deepseek-chat" (openai) total=16.67s ttft=14.84s in=28 out=200 gen=109 t/s
 ```
 
@@ -1195,7 +1197,7 @@ POST /v1/messages -> req_model="opus[1m]" model="deepseek-chat" (anthropic) clie
 示例（`DeepSeek` 为实例 `name`）：
 
 ```
-2026/11/15 11:42:45 POST /v1/messages -> DeepSeek/deepseek-flash (sonnet) in 10.376s ↑1402 ↓674 133t/s from 192.0.2.10 claude-cli/2.1.323
+2026/11/15 11:42:45 POST /v1/messages -> DeepSeek/model-small (sonnet) in 10.376s ↑1402 ↓674 133t/s from 192.0.2.10 claude-cli/2.1.323
 ```
 
 ### 18.4 边界
@@ -1375,10 +1377,10 @@ POST /v1/messages -> req_model="opus[1m]" model="deepseek-chat" (anthropic) clie
 
 ```json
 "model_capabilities": {
-  "mti-pro":   { "max_input_tokens": 1000000, "max_tokens": 128000,
+  "mdl-pro":   { "max_input_tokens": 1000000, "max_tokens": 128000,
                  "image_input": true, "pdf_input": false, "thinking": true,
                  "structured_outputs": true },
-  "mti-flash": { "image_input": true }
+  "mdl-flash": { "image_input": true }
 }
 ```
 
@@ -1522,7 +1524,7 @@ POST /v1/messages -> req_model="opus[1m]" model="deepseek-chat" (anthropic) clie
 | 编号 | 条件 | 日志形态 |
 |---|---|---|
 | D1 | `!hasModel`（从未路由到任何模型：favicon、401 拒绝、未知路径） | `GET /favicon.ico in 0.000s from 192.0.2.10 Mozilla/5.0`——既无 `-> name/model (req_model)` 段，也无 `↑in ↓out` 段 |
-| D2 | `hasModel` 但本次没有拿到任何 usage（`!hasIn && !hasOut`） | `POST /v1/messages -> MTI/mti-pro (sonnet) in 0.002s from 127.0.0.1 Go-http-client/1.1`——保留模型段，省略 `↑↓` 段 |
+| D2 | `hasModel` 但本次没有拿到任何 usage（`!hasIn && !hasOut`） | `POST /v1/messages -> Demo/mdl-pro (sonnet) in 0.002s from 127.0.0.1 Go-http-client/1.1`——保留模型段，省略 `↑↓` 段 |
 | D3 | `hasModel` 且有 usage | `POST /anthropic/v1/messages -> DeepSeek/deepseek-chat (claude-sonnet-5) in 6.325s ↑870 ↓1185 229t/s from 192.0.2.10 deepseek-harness/0.2.2-rc.1`——完整格式，含可选的 `<n>t/s ` 段 |
 
 补充规则：
@@ -1535,7 +1537,7 @@ POST /v1/messages -> req_model="opus[1m]" model="deepseek-chat" (anthropic) clie
 
 - [ ] `GET /favicon.ico` 走 D1：日志行含 `GET /favicon.ico in ` 与 ` from 127.0.0.1 Mozilla/5.0`，且不含 ` -> `、`↑`、`↓`、`n/a`。
 - [ ] 401 拒绝请求走 D1：日志行含 `POST /v1/chat/completions in ` 与 ` from 203.0.113.9 claude-code/2.1.323`，且不含 ` -> `、`↑`、`↓`、`n/a`，仍不得泄漏凭据。
-- [ ] 已路由但无 usage 的请求走 D2：`/v1/messages` 与 `/anthropic/v1/messages` 的日志行含 ` -> MTI/mti-pro (sonnet) in ` 与 ` from `，且不含 `↑`、`↓`。
+- [ ] 已路由但无 usage 的请求走 D2：`/v1/messages` 与 `/anthropic/v1/messages` 的日志行含 ` -> Demo/mdl-pro (sonnet) in ` 与 ` from `，且不含 `↑`、`↓`。
 - [ ] 正常 AI 请求走 D3：格式与顺序不变（`-> ` → `/model (req_model)` → ` in ` → `↑31` → `↓300` → `from `）。
 - [ ] 只有输入或只有输出的场景仍打印该段，缺失项为 `n/a`（R1）。
 - [ ] 上游候选全部失败时，`status=502 all candidates failed` 汇总行之前存在一行带最后候选实例名/上游模型名的 D2 日志（R3）。

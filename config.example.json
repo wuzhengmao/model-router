@@ -41,7 +41,7 @@
         "api_key": "replace-with-your-minimax-subscription-key",
         "provider": "minimax",
         "timeout": "15s",
-        "models": ["MiniMax-M2.7", "MiniMax-M3"],
+        "models": ["MiniMax-M2.7", "model-beta"],
         "balance": {
           "kind": "minimax_plan",
           "interval": "5m"
@@ -60,10 +60,10 @@
           "interval": "5m"
         },
         "roles": {
-          "sonnet": "deepseek-v4-flash",
-          "opus": "deepseek-v4-pro",
-          "fable": "deepseek-v4-pro",
-          "haiku": "deepseek-v4-flash"
+          "sonnet": "model-medium",
+          "opus": "model-large",
+          "fable": "model-large",
+          "haiku": "model-medium"
         },
         "role_names": {
           "sonnet": "claude-sonnet-5",
@@ -72,13 +72,13 @@
           "haiku": "claude-haiku-4-5"
         },
         "model_capabilities": {
-          "deepseek-v4-flash": {
+          "model-medium": {
             "max_input_tokens": 1000000,
             "max_tokens": 128000,
             "image_input": true,
             "thinking": true
           },
-          "deepseek-v4-pro": {
+          "model-large": {
             "max_input_tokens": 1000000,
             "max_tokens": 128000,
             "image_input": true,

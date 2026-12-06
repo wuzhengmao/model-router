@@ -1,5 +1,7 @@
 # model-router 设计文档（M1 ～ M4.4）
 
+> **关于文档中的标识**：本文出现的实例名（`Demo`、`Dm`）、模型名（`model-*`、`mdl-*`）与 IP 地址（`192.0.2.x`，RFC 5737 文档专用网段）均为脱敏后的中性占位值，不对应任何真实部署。原始实测记录里的真实标识已替换为中性名（模型名均不长于原值），**测量数值、耗时、token 数、结论与因果分析均未改动**。
+
 > 需求以 [requirements.md](requirements.md) 为准（FR-4、§7、§8、§9）；测试用例见 [tests.md](tests.md)。
 
 ## 1. 范围
@@ -70,11 +72,11 @@ Client                                model-router                         Upstr
         "api_key": "sk-...",
         "provider": "deepseek",
         "timeout": "15s",
-        "roles": {"sonnet": "deepseek-v4-flash", "opus": "deepseek-v4-pro", "*": "deepseek-chat"},
+        "roles": {"sonnet": "model-medium", "opus": "model-large", "*": "deepseek-chat"},
         "role_names": {"sonnet": "claude-sonnet-5"},
         "model_capabilities": {
-          "deepseek-v4-flash": {"max_input_tokens": 1000000, "max_tokens": 128000, "image_input": true, "thinking": true},
-          "deepseek-v4-pro": {"max_input_tokens": 1000000, "max_tokens": 128000, "image_input": true, "thinking": true}
+          "model-medium": {"max_input_tokens": 1000000, "max_tokens": 128000, "image_input": true, "thinking": true},
+          "model-large": {"max_input_tokens": 1000000, "max_tokens": 128000, "image_input": true, "thinking": true}
         }
       }
     ]
@@ -887,10 +889,10 @@ POST /v1/messages -> req_model="opus[1m]" model="deepseek-chat" (anthropic) clie
 
 第三轮补充决策：
 
-- **D-M9-25 X6 的“文本长度估算”前提与实现不符**：`sseState.tokens` 实际来自 usage（`usage.output_tokens` / `usage.completion_tokens`，见 §27.2 与 `design §24.2`），不是按文本长度估算。按 X6 规定的 before/after 差分实现后，若上游只在末尾 `message_delta` 上报 usage（MTI 的真实行为），则 `deltaTokens` 呈现「除末块外为 0」：`Σ deltaTokens == end.outTokens` 仍精确成立，但无法把 token 分摊到中间块。若要真正的逐块增量，需要改变 `sseState.tokens` 语义（会破坏 §23 日志的 usage 口径）或新增文本估算（超出 X6 决策），本轮未自行推断。**结论**：`Σ deltaTokens == end.outTokens` 仍精确成立，块高度缩放因此退化为「末块最高、其余等高」，对应验收数据见 `.claude-runs/m9-monitor3/acceptance-measurements.json` 的 `deltas` 数组（20 块为 0、末块 40，`deltaSum=40 == outTokens=40`，块高 6.39px 与 16px）。
+- **D-M9-25 X6 的“文本长度估算”前提与实现不符**：`sseState.tokens` 实际来自 usage（`usage.output_tokens` / `usage.completion_tokens`，见 §27.2 与 `design §24.2`），不是按文本长度估算。按 X6 规定的 before/after 差分实现后，若上游只在末尾 `message_delta` 上报 usage（Demo 的真实行为），则 `deltaTokens` 呈现「除末块外为 0」：`Σ deltaTokens == end.outTokens` 仍精确成立，但无法把 token 分摊到中间块。若要真正的逐块增量，需要改变 `sseState.tokens` 语义（会破坏 §23 日志的 usage 口径）或新增文本估算（超出 X6 决策），本轮未自行推断。**结论**：`Σ deltaTokens == end.outTokens` 仍精确成立，块高度缩放因此退化为「末块最高、其余等高」，对应验收数据见 `.claude-runs/m9-monitor3/acceptance-measurements.json` 的 `deltas` 数组（20 块为 0、末块 40，`deltaSum=40 == outTokens=40`，块高 6.39px 与 16px）。
 - **D-M9-26 S=1 的刻度下限**：X4 要求“至少 3 个刻度（含两端）”且刻度必须落在整数秒；当 `S=1` 时整数秒序列只能是 `0s,1s`（2 个）。实现按步长规则输出 `0s,1s`，不引入小数刻度；该冲突已记录。
 - **D-M9-27 超过 1200s 的步长**：X4 的步长表最大为 300s，`S>1200` 时不存在使 `S/step ≤ 4` 的候选；实现退化为 `ceil(S/4)` 秒步长以保持 ≤5 格，避免刻度挤在一起。
-- **D-M9-28 X7 阈值口径与 C11 的边界**：X7 写“当前可见块里的最大 deltaTokens 与 8 的较大者”，C11 又要求“deltaTokens ≥ 8 的块高度等于行高”。当某行最大值 > 8 时，二者不可能对所有块同时成立。实现按**行内**最大 Δ 计算阈值（X7 的实测样本即单个请求的块序列），使每行的最大块顶满；真实 MTI 流中每行通常只有末块一个非零 Δ，因此 C11 的“≥8 的块等于行高”在该块上成立。
+- **D-M9-28 X7 阈值口径与 C11 的边界**：X7 写“当前可见块里的最大 deltaTokens 与 8 的较大者”，C11 又要求“deltaTokens ≥ 8 的块高度等于行高”。当某行最大值 > 8 时，二者不可能对所有块同时成立。实现按**行内**最大 Δ 计算阈值（X7 的实测样本即单个请求的块序列），使每行的最大块顶满；真实 Demo 流中每行通常只有末块一个非零 Δ，因此 C11 的“≥8 的块等于行高”在该块上成立。
 - **D-M9-29 C3 的“整行宽度”**：X1 规定零 trunk 已结束行的等待段覆盖 `durationMs`，X3 又把量程补齐到整数秒。因此等待段相对轨道宽度为 `durationMs/displaySpan`，只有 `durationMs` 恰好等于 `displaySpan`（例如 3000ms 对 3s 量程）时才是 100%。验收中同时报告真实失败行的 `waitPct == durationPct` 与受控 3000ms 行的 100%。
 
 ## 28. 管理界面第四轮后端（M10，§24.7 D4/D6/D7/D9/D10）
@@ -993,7 +995,7 @@ JSON 形状：
 
 ### 29.1 后端：`contentDeltas`
 
-- `sseState` 新增 `contentDeltas int`：`processLine` 解析出 `"type":"content_block_delta"` 时 +1。它统计 SSE 事件行数，不依赖上游 `usage`，因此 MTI/DeepSeek 只在流末上报 usage 也能逐块反映“本块是否含真实增量内容”。
+- `sseState` 新增 `contentDeltas int`：`processLine` 解析出 `"type":"content_block_delta"` 时 +1。它统计 SSE 事件行数，不依赖上游 `usage`，因此 Demo/DeepSeek 只在流末上报 usage 也能逐块反映“本块是否含真实增量内容”。
 - `copySSE` 与 `tokens` 差分同构：`before := outcome.state.contentDeltas` → `feed(buf[:n])` → 本块 `contentDeltas = after - before`；`parse=false`（无法解码的 gzip 流）时保持 0。
 - `monitorChunkEvent` 新增 `contentDeltas`（int）；`requestMonitor.chunk(...)` 增加对应入参。
 - `deltaTokens` / `cumTokens` / `tokensKnown` 字段与口径完全不变（§23 日志仍按 usage）；新增字段只增不减。
@@ -1086,7 +1088,7 @@ body.monitor-mode main { flex: 1 1 auto; min-height: 0; display: flex; flex-dire
 - **D-M10-27 OpenAI 旧式 `delta.function_call`**：Z5 只列 `tool_calls[].function.arguments`，旧式 `function_call.arguments` 未纳入判据；未自行扩展。
 - **D-M10-28 非字符串 delta**：`content`/`reasoning_content` 为 JSON null 时解码为空串（不计）；若为对象等非字符串类型，整条事件解析失败而跳过，与现有解析容错一致。
 - **D-M10-29 Z5b 的观测边界**：判据按 SSE **事件**定义。真实上游可能把若干内容事件与 `finish_reason` / `[DONE]` 合并在同一次 TCP 写里，此时该 trunk 的 `contentDeltas` 为正（内容事件仍然正确计数）。验收用「Σ 块 contentDeltas == 原始 SSE 内容事件数」证明边界事件未额外计数；单测 `TestContentDeltasOpenAICriteria` / `TestChunkEventContentDeltasOpenAIOverWS` 逐事件覆盖 `role`/`finish_reason`/`[DONE]` 为 0。
-- **D-M10-30 真实 OpenAI 验收模型**：按要求以 `POST /v1/chat/completions` 验证，但样本 body 里的 `claude-sonnet-5` 在本环境上游没有 OpenAI 通道（503 `model_not_found`），因此改用已配置的 `mti-pro` 获取真实流；协议与判据不变。
+- **D-M10-30 真实 OpenAI 验收模型**：按要求以 `POST /v1/chat/completions` 验证，但样本 body 里的 `claude-sonnet-5` 在本环境上游没有 OpenAI 通道（503 `model_not_found`），因此改用已配置的 `mdl-pro` 获取真实流；协议与判据不变。
 
 ## 31. 第七轮：OpenAI 模型语义、统计落盘、数值可读化（§24.10 A/B/C）
 

@@ -139,7 +139,7 @@ func TestLoadNormalizesAnthropicRoles(t *testing.T) {
 			"anthropic": [{
 				"base_url": "https://example.com",
 				"api_key": "k",
-				"roles": {" Sonnet ": " deepseek-flash ", "HAIKU": "deepseek-pro", "*": " deepseek-flash "}
+				"roles": {" Sonnet ": " model-small ", "HAIKU": "model-large", "*": " model-small "}
 			}]
 		}
 	}`)
@@ -149,9 +149,9 @@ func TestLoadNormalizesAnthropicRoles(t *testing.T) {
 		t.Fatalf("load config: %v", err)
 	}
 	want := map[string]string{
-		"sonnet": "deepseek-flash",
-		"haiku":  "deepseek-pro",
-		"*":      "deepseek-flash",
+		"sonnet": "model-small",
+		"haiku":  "model-large",
+		"*":      "model-small",
 	}
 	if !reflect.DeepEqual(cfg.Instances[0].Roles, want) {
 		t.Errorf("roles = %v, want %v (keys lowercased, values trimmed)", cfg.Instances[0].Roles, want)
@@ -165,7 +165,7 @@ func TestRoleNamesConfig(t *testing.T) {
 			"anthropic": [{
 				"base_url": "https://example.com",
 				"api_key": "k",
-				"roles": {"sonnet": "mti-pro", "haiku": "mti-flash"},
+				"roles": {"sonnet": "mdl-pro", "haiku": "mdl-flash"},
 				"role_names": {" Sonnet ": " claude-sonnet-6 ", "HAIKU": "claude-haiku-5"}
 			}]
 		}
@@ -210,7 +210,7 @@ func TestRoleNamesConfigRejectsInvalid(t *testing.T) {
 				"instances": {"anthropic": [{
 					"base_url": "https://example.com",
 					"api_key": "k",
-					"roles": {"sonnet": "mti-pro"},
+					"roles": {"sonnet": "mdl-pro"},
 					"role_names": `+roleNames+`
 				}]}
 			}`)
@@ -228,9 +228,9 @@ func TestModelCapabilitiesConfig(t *testing.T) {
 			"anthropic": [{
 				"base_url": "https://example.com",
 				"api_key": "k",
-				"roles": {"sonnet": "mti-pro", "haiku": "mti-flash"},
+				"roles": {"sonnet": "mdl-pro", "haiku": "mdl-flash"},
 				"model_capabilities": {
-					"mti-pro": {
+					"mdl-pro": {
 						"max_input_tokens": 1000000,
 						"max_tokens": 128000,
 						"image_input": true,
@@ -238,7 +238,7 @@ func TestModelCapabilitiesConfig(t *testing.T) {
 						"thinking": true,
 						"structured_outputs": true
 					},
-					" mti-flash ": {"max_input_tokens": 0, "image_input": false}
+					" mdl-flash ": {"max_input_tokens": 0, "image_input": false}
 				}
 			}]
 		}
@@ -250,28 +250,28 @@ func TestModelCapabilitiesConfig(t *testing.T) {
 	if len(capabilities) != 2 {
 		t.Fatalf("model_capabilities = %v, want 2 entries", capabilities)
 	}
-	pro, ok := capabilities["mti-pro"]
+	pro, ok := capabilities["mdl-pro"]
 	if !ok {
-		t.Fatalf("model_capabilities missing mti-pro: %v", capabilities)
+		t.Fatalf("model_capabilities missing mdl-pro: %v", capabilities)
 	}
 	if pro.MaxInputTokens != 1000000 || pro.MaxTokens != 128000 {
-		t.Errorf("mti-pro tokens = %d/%d, want 1000000/128000", pro.MaxInputTokens, pro.MaxTokens)
+		t.Errorf("mdl-pro tokens = %d/%d, want 1000000/128000", pro.MaxInputTokens, pro.MaxTokens)
 	}
 	if pro.ImageInput == nil || !*pro.ImageInput {
-		t.Errorf("mti-pro image_input = %v, want true", pro.ImageInput)
+		t.Errorf("mdl-pro image_input = %v, want true", pro.ImageInput)
 	}
 	if pro.PDFInput == nil || *pro.PDFInput {
-		t.Errorf("mti-pro pdf_input = %v, want false", pro.PDFInput)
+		t.Errorf("mdl-pro pdf_input = %v, want false", pro.PDFInput)
 	}
 	if pro.Thinking == nil || !*pro.Thinking || pro.StructuredOutputs == nil || !*pro.StructuredOutputs {
-		t.Errorf("mti-pro thinking/structured_outputs = %v/%v, want true/true", pro.Thinking, pro.StructuredOutputs)
+		t.Errorf("mdl-pro thinking/structured_outputs = %v/%v, want true/true", pro.Thinking, pro.StructuredOutputs)
 	}
-	flash, ok := capabilities["mti-flash"]
+	flash, ok := capabilities["mdl-flash"]
 	if !ok {
 		t.Fatalf("model_capabilities key was not trimmed: %v", capabilities)
 	}
 	if flash.MaxInputTokens != 0 || flash.ImageInput == nil || *flash.ImageInput {
-		t.Errorf("mti-flash = %+v, want zero window and image_input false", flash)
+		t.Errorf("mdl-flash = %+v, want zero window and image_input false", flash)
 	}
 
 	data, err := json.Marshal(cfg)
@@ -520,7 +520,7 @@ func TestSaveRoundTrip(t *testing.T) {
 				{"base_url": "https://api.deepseek.com", "api_key": "sk-test", "provider": "deepseek", "models": ["deepseek-chat", "deepseek-reasoner"], "timeout": "30s"}
 			],
 			"anthropic": [
-				{"base_url": "https://api.deepseek.com/anthropic", "api_key": "sk-test", "roles": {"sonnet": "deepseek-v4-flash", "haiku": "deepseek-v4-flash"}, "timeout": "30s"}
+				{"base_url": "https://api.deepseek.com/anthropic", "api_key": "sk-test", "roles": {"sonnet": "model-medium", "haiku": "model-medium"}, "timeout": "30s"}
 			]
 		}
 	}`))
@@ -731,7 +731,7 @@ func TestLoadInstanceName(t *testing.T) {
 	path := writeConfig(t, `{
 		"auth_token": "token",
 		"instances": {
-			"openai": [{"name": "MTI", "base_url": "https://example.com", "api_key": "k", "models": ["m"]}],
+			"openai": [{"name": "Demo", "base_url": "https://example.com", "api_key": "k", "models": ["m"]}],
 			"anthropic": [{"base_url": "https://example.com", "api_key": "k", "roles": {"sonnet": "m"}}]
 		}
 	}`)
@@ -739,8 +739,8 @@ func TestLoadInstanceName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load config with name: %v", err)
 	}
-	if got := cfg.Instances[0].Name; got != "MTI" {
-		t.Errorf("name = %q, want MTI", got)
+	if got := cfg.Instances[0].Name; got != "Demo" {
+		t.Errorf("name = %q, want Demo", got)
 	}
 	if got := cfg.Instances[1].Name; got != "" {
 		t.Errorf("name = %q, want empty when omitted", got)

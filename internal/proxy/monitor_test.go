@@ -323,7 +323,7 @@ data: {"type":"message_stop"}
 
 `)
 	backend := monitorSSEBackend(t, chunks)
-	server, _ := newAdminServer(t, monitorAnthropicConfig(backend.URL, "MTI"))
+	server, _ := newAdminServer(t, monitorAnthropicConfig(backend.URL, "Demo"))
 
 	client, resp := dialMonitor(t, server.URL, monitorAdminQuery(), nil)
 	if resp.StatusCode != http.StatusSwitchingProtocols {
@@ -382,8 +382,8 @@ data: {"type":"message_stop"}
 	if got := eventString(t, start, "reqModel"); got != "sonnet" {
 		t.Errorf("start.reqModel = %q, want sonnet", got)
 	}
-	if got := eventString(t, start, "instName"); got != "MTI" {
-		t.Errorf("start.instName = %q, want MTI", got)
+	if got := eventString(t, start, "instName"); got != "Demo" {
+		t.Errorf("start.instName = %q, want Demo", got)
 	}
 	if got := eventString(t, start, "upstreamModel"); got != "model-a" {
 		t.Errorf("start.upstreamModel = %q, want model-a", got)
@@ -410,7 +410,7 @@ data: {"type":"message_stop"}
 // calls must not produce any event; only the routed AI request appears.
 func TestMonitorNonAIRequestsSilent(t *testing.T) {
 	backend, _, _ := newBackend(t, http.StatusOK, nil, `{"ok":true}`)
-	server, _ := newAdminServer(t, monitorAnthropicConfig(backend.URL, "MTI"))
+	server, _ := newAdminServer(t, monitorAnthropicConfig(backend.URL, "Demo"))
 
 	client, resp := dialMonitor(t, server.URL, monitorAdminQuery(), nil)
 	if resp.StatusCode != http.StatusSwitchingProtocols {
@@ -583,7 +583,7 @@ func TestMonitorFirstTokenTimeoutRetry(t *testing.T) {
 // never be replayed as live start/chunk/end events.
 func TestWSHistoryOnlyViaSnapshot(t *testing.T) {
 	backend, _, _ := newBackend(t, http.StatusOK, nil, `{"ok":true}`)
-	server, _ := newAdminServer(t, monitorAnthropicConfig(backend.URL, "MTI"))
+	server, _ := newAdminServer(t, monitorAnthropicConfig(backend.URL, "Demo"))
 
 	first := send(t, http.MethodPost, server.URL+"/v1/messages", `{"model":"sonnet"}`, withAuth(config.ProtocolAnthropic, nil))
 	_, _ = io.Copy(io.Discard, first.Body)

@@ -2,7 +2,15 @@
 
 本文件记录项目的重要变更，遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构与语义化版本号规则。
 
+> **关于文档中的标识**：本文出现的实例名（`Demo`、`Dm`）、模型名（`model-*`、`mdl-*`）与 IP 地址（`192.0.2.x`，RFC 5737 文档专用网段）均为脱敏后的中性占位值，不对应任何真实部署。原始实测记录里的真实标识已替换为中性名（模型名均不长于原值），**测量数值、耗时、token 数、结论与因果分析均未改动**。
+
 ## [Unreleased]
+
+### Changed
+
+- 全仓库脱敏：文档、示例配置与测试夹具中的内部部署标识统一替换为中性占位值——内网地址改为 RFC 5737 文档网段
+  `192.0.2.x`，自建实例名改为 `Demo`／`Dm`，私有部署的模型版本名改为 `model-*`／`mdl-*`。仅替换标识字符串，
+  实测数值、耗时、token 数与全部技术结论未作改动；README、CHANGELOG 与 `docs/` 四篇顶部各加一段说明。
 
 ## [0.1.10] - 2026-12-06
 
@@ -166,7 +174,7 @@
 
 ### Fixed
 
-- M9 监控表格「请求模型 / 实例·上游」两行文字被 26px 行高纵向裁切：行高增至 33px，两行单元格改用 `line-height 1.3/1.2`、次行字号 11px 与 `overflow:visible`，不再用 `overflow:hidden` 掩盖；真实 Chrome 实测每行文字上下留白 2.11px、`td.scrollHeight=clientHeight=32`，行高 33px（≤34px），长名 `deepseek-v4-pro`/`DeepSeek/deepseek-v4-pro`、`claude-sonnet-5`/`MTI/mti-flash` 完整显示；空态卡片高度 177px（≤200px）；重试标记补充 `.retry` 类。
+- M9 监控表格「请求模型 / 实例·上游」两行文字被 26px 行高纵向裁切：行高增至 33px，两行单元格改用 `line-height 1.3/1.2`、次行字号 11px 与 `overflow:visible`，不再用 `overflow:hidden` 掩盖；真实 Chrome 实测每行文字上下留白 2.11px、`td.scrollHeight=clientHeight=32`，行高 33px（≤34px），长名 `model-large`/`DeepSeek/model-large`、`claude-sonnet-5`/`Dm/mdl-flash` 完整显示；空态卡片高度 177px（≤200px）；重试标记补充 `.retry` 类。
 - M9 监控页认证断链：修复用 URL 内嵌凭据（`http://user:pass@host/admin`）打开时 `fetch('/api/config')` 抛 `TypeError`、监控反复 401 的问题（`api()` 捕获 credentials 类错误，`load()` 静默降级）。该页内认证栏与 localStorage 凭据机制已在 §24.7 被 Cookie 会话 + 全局 WS 取代。
 
 ## [0.1.1] - 2026-11-15
