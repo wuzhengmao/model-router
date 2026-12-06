@@ -1307,23 +1307,23 @@ E1–E5（时间轴对齐/表头图例/客户端列）、E10–E11（四页主�
 
 | 编号 | 检查项 | 测试 | 判定 |
 |---|---|---|---|
-| UT-995 | M15hb 非 sticky 不参与 | `TestStickyDisabledByConfig` | 首轮 `sticky=miss order=front,back`；第二次成功记忆命中但 `sticky=off order=front,back`，front 被调用 2 次 |
+| UT-995 | M15hb 非 sticky 不参与 | `TestStickyDisabledByConfig` | 首轮 `sticky=miss pin=none order=front,back`；第二次成功记忆命中但 `sticky=off pin=none order=front,back`，front 被调用 2 次 |
 | UT-996 | M15hc 请求头来源 | `TestStickySessionFromHeader` | `x-deepseek-harness-session-id: abc123` 时 `route` 行含 `session=<sha256 前 8 hex> src=header` |
 | UT-997 | M15hd metadata 来源与优先级 | `TestStickySessionFromMetadataAndHeaderPriority` | `metadata.user_id` 内嵌 `session_id=xyz789` 时 `src=metadata` 且 `session` 为其哈希；头与 metadata 同时存在时 `src=header`、`session` 取头的哈希 |
 | UT-998 | M15he 无来源不记忆 | `TestStickyNoSessionSkipsMemory` | 不打印 `route` 行；front 两次都被首先尝试；会话记忆条目数为 0 |
-| UT-999 | M15hf 提升记忆实例 | `TestStickyPromotesRememberedInstance` | A 成功后下一请求 `sticky=hit:back order=back,front`；front 只被调用 1 次、back 2 次 |
-| UT-1000 | M15hg open 不提升且不删记忆 | `TestStickyOpenInstanceKeepsMemory` | A(back) open 时 `sticky=off order=front`，记忆仍为 back；拨过 degrade 后第三次请求 `sticky=hit:back order=back,front` |
-| UT-1001 | M15hh exhausted/锁定不提升 | `TestStickyExhaustedAndLockedNotPromoted` | exhausted：`sticky=off order=front` 且 back 不再被调用；locked：`order=front,back`（锁定实例恒在首位）、`sticky=off` |
-| UT-1002 | M15hi 不切回 | `TestStickyNoSwitchBackAfterRecovery` | A 恢复后请求仍 `sticky=hit:b order=b,a`，A 只被调用 1 次 |
-| UT-1003 | M15hj 非 sticky 不提升 | `TestStickyNonStickyInstanceNotPromoted` | 上次成功在 non-sticky 实例 c 时 `sticky=off order=a,c`，a 被再次调用 |
-| UT-1004 | M15hk TTL 过期 | `TestStickyTTLExpiry` | 时钟前进 31 分钟后 `sticky=miss order=front,back`，back 不再被调用 |
+| UT-999 | M15hf 提升记忆实例 | `TestStickyPromotesRememberedInstance` | A 成功后下一请求 `sticky=hit:back pin=none order=back,front`；front 只被调用 1 次、back 2 次 |
+| UT-1000 | M15hg open 不提升且不删记忆 | `TestStickyOpenInstanceKeepsMemory` | A(back) open 时 `sticky=off pin=none order=front`，记忆仍为 back；拨过 degrade 后第三次请求 `sticky=hit:back pin=none order=back,front` |
+| UT-1001 | M15hh exhausted/锁定不提升 | `TestStickyExhaustedAndLockedNotPromoted` | exhausted：`sticky=off pin=none order=front` 且 back 不再被调用；locked：`pin=none order=front,back`（锁定实例恒在首位）、`sticky=off` |
+| UT-1002 | M15hi 不切回 | `TestStickyNoSwitchBackAfterRecovery` | A 恢复后请求仍 `sticky=hit:b pin=none order=b,a`，A 只被调用 1 次 |
+| UT-1003 | M15hj 非 sticky 不提升 | `TestStickyNonStickyInstanceNotPromoted` | 上次成功在 non-sticky 实例 c 时 `sticky=off pin=none order=a,c`，a 被再次调用 |
+| UT-1004 | M15hk TTL 过期 | `TestStickyTTLExpiry` | 时钟前进 31 分钟后 `sticky=miss pin=none order=front,back`，back 不再被调用 |
 | UT-1005 | M15hl 容量淘汰 | `TestSessionMemoryLRUEviction` | 写满 2048 条、刷新 0 号、再写第 2049 条：1 号（最久未更新）被淘汰，0/2/末条/新条仍命中，条目数保持 2048 |
 | UT-1006 | M15hm 既有语义不变 | `TestStickyKeepsFallbackAndBreakerSemantics` | 提升后首轮按 c,b 尝试；两候选失败后 §24.21 补漏轮仍调用链外实例并成功；b/c 的 `consecutiveFailures` 分别为 2/1 |
 | UT-1007 | M15hn Anthropic 缓存字段 | `TestCacheLogAnthropicStream` | `message_start` cache_read=8448/cache_creation=0、`message_delta` output=5：成功日志含 `↑8629 ↓5` 与 `cache=read=8448 create=0` |
 | UT-1008 | M15ho OpenAI 缓存字段 | `TestCacheLogOpenAIPromptCache` | `prompt_cache_hit_tokens=1024`/`prompt_cache_miss_tokens=128`：成功日志含 `cache=read=1024 create=128` |
 | UT-1009 | M15hp/M196 缺字段与统计不变 | `TestCacheLogMissingFieldsAndStatsUnchanged` | 无缓存字段时日志含 `cache=-`；`requests.total` +1、`inTokens` +100、`outTokens` +5，快照序列化不含 cache 字段 |
 | UT-1010 | M15hq 配置往返与前端保留 | `TestStickyConfigRoundTripAndUI` | `sticky=true` 解析为 true 且 marshal 后仍带 `"sticky":true`；缺省 false 且 `omitempty` 不输出；`index.html` 含 sticky 读取/写回与「会话粘连（sticky）」勾选框 |
-| UT-1011 | 空实例名不写记忆（纵深防护） | `TestStickyUnnamedInstanceNotRemembered` | 两个 `sticky:true` 且都成功的实例运行时名称置空，同一会话连发两次：两次均 `sticky=miss`、`order=` 相同、`h.sessions` 条目数为 0，请求始终由配置首位承接 |
+| UT-1011 | 空实例名不写记忆（纵深防护） | `TestStickyUnnamedInstanceNotRemembered` | 两个 `sticky:true` 且都成功的实例运行时名称置空，同一会话连发两次：两次均 `sticky=miss pin=none`、`order=` 相同、`h.sessions` 条目数为 0，请求始终由配置首位承接 |
 | UT-1012 | 构建与全量测试 | `gofmt -l .`、`go build ./...`、`go vet ./...`、`go test ./... -race -count=1` | 四条命令全部通过 |
 
 ### 51.2 场景说明
@@ -1334,3 +1334,31 @@ E1–E5（时间轴对齐/表头图例/客户端列）、E10–E11（四页主�
 - `TestSessionMemoryLRUEviction` 直接驱动 `sessionMemory`（同一 package），用可变闭包时钟让各条目的 `updated` 互不相同，从而确定性断言 LRU 淘汰；容量常量与实现共用 `sessionCapacity`。
 - 缓存类用例使用临时 `httptest.Server` 返回固定 SSE/JSON：Anthropic 流带 `message_start.message.usage` 与 `message_delta.usage`，OpenAI 非流式带顶层 `usage`；`TestCacheLogMissingFieldsAndStatsUnchanged` 给 Handler 挂 `newMonitorHub()` 后比较请求前后的 `stats.snapshot`。
 - 项目没有浏览器自动化测试，M15hq 的配置页保留由 `config.Parse`/`json.Marshal` 往返 + `index.html` 静态契约断言覆盖（与 §24.31 M15gg 的做法一致）。
+
+## 52. 第三十一轮：会话级路由锁定（§24.35 M211–M222）
+
+### 52.1 用例
+
+| 编号 | 检查项 | 测试 | 判定 |
+|---|---|---|---|
+| UT-1013 | M15id pin 可用实例 | `TestPinRoutesAnthropicToRequestedInstance` | Anthropic 两实例（Other 在前、Demo 在后），`x-model-router-pin: Demo`：200；Demo 上游收到 `"model":"model-large"`，Other 调用 0 |
+| UT-1014 | M15ie 熔断拒绝不切换 | `TestPinBreakerOpenRejectsWithoutFailover` | 阈值 2；Demo 连续两次上游 500（原样透传）后 open；第三次 pin Demo → 503，正文含 `pinned instance unavailable: Demo (breaker open)`；Demo 上游只收到 2 次、peer 0 次，失败计数为 2 |
+| UT-1015 | M15if 不存在的实例 | `TestPinInvalidNameAndBlankRejected` | `x-model-router-pin: Ghost` → 400 `invalid pinned instance`，上游 0 次；Anthropic 入口同样 400 且错误体为 `invalid_request_error` |
+| UT-1016 | M15if2 空/纯空白 pin | 同上 | 空串与 `"   "` 均 400 `invalid pinned instance`，不落入无 pin 自动路由；无 pin 对照请求 200 |
+| UT-1017 | M15ig 上游 400 透传 | `TestPinUpstream400ForwardedAndCounted` | 上游 400 正文逐字节原样返回（不是网关 502）；Demo 失败计数 +1，peer 0 次 |
+| UT-1018 | M15ih 全局锁定优先 | `TestPinIgnoredUnderGlobalLock` | 锁定 back 后 pin Demo：back 收到请求、Demo 0 次；route 行 `pin=Demo`、`order=back,Demo`；pin 为不存在的实例名时仍 200 并走锁定链 |
+| UT-1019 | M15ii 无 pin 等价 | `TestPinAbsentKeepsExistingRouting` | 无 pin 时首轮 front 失败后回退 back，route 行 `pin=none order=front,back`；候选链、补漏与熔断语义不变 |
+| UT-1020 | M15ij pin 成功后粘性 | `TestPinSuccessRemembersSessionForSticky` | pin Demo 成功后同会话不带 pin：`sticky=hit:Demo pin=none order=Demo,back`，Demo 2 次、back 0 次 |
+| UT-1021 | M15ik 私有头不转发 | `TestPinHeadersNotForwardedUpstream` | 上游请求头无 `x-model-router-pin`、无 `x-deepseek-harness-session-id`；`X-Keep` 保留；请求体逐字节不变 |
+| UT-1022 | M15il 协议隔离 | `TestPinProtocolIsolation` | OpenAI 请求 pin 仅属于 Anthropic 的实例名 → 400；Anthropic 请求 pin 仅属于 OpenAI 的实例名 → 400；两侧上游 0 次 |
+| UT-1023 | M15im route 日志 pin 字段 | `TestPinRouteLogFields` | pin 生效行含 `pin=Demo`、`order=Demo`（单元素）；无 pin 行含 `pin=none`、`order=Demo,back` |
+| UT-1024 | M215 配额耗尽拒绝（补充） | `TestPinExhaustedRejected` | 预置 Demo `quotaExhausted`：pin Demo → 503，正文含 `pinned instance unavailable: Demo (quota exhausted)`，上游 0 次 |
+| UT-1025 | 构建与全量回归 | `gofmt -l .`、`go build ./...`、`go vet ./...`、`go test ./... -race -count=1` | 全部通过；既有锁定/粘性用例仅按 `pin=none` 更新日志断言，语义未改 |
+
+### 52.2 场景说明
+
+- 新增用例全部位于 `internal/proxy/pin_internal_test.go`（`package proxy`），复用 §24.16/§24.20 的 `cbClock`、`newCBBackend`、`newCBHandler` 与 `captureStreamLogs`；M15ig 的上游 400 用临时 `httptest.Server` 返回固定正文，以便逐字节比较转发结果。
+- 需要验证熔断 `open` 的用例都配置了同协议第二个实例，避免命中 §24.16 M32「单实例协议永不 open」；M215 的配额耗尽分支直接置 `quotaExhausted` 构造。
+- route 日志类用例都发送 `x-deepseek-harness-session-id`，因为 §24.33 M194 只在 `src != "none"` 时打印 route 行；不带会话标识的 pin 请求仍能钉住实例，由监控事件的 `instName` 体现落点。
+- M15ik 使用与实例声明完全一致的模型名，确保不发生模型改写，从而可以逐字节比较上游请求体；`X-Keep` 作为「其余头保持」的对照。
+- 既有 `sticky_internal_test.go` 的 route 日志断言只做最小更新：在 `sticky=...` 与 `order=...` 之间插入 `pin=none`，不改变任何用例的候选链、调用次数或记忆断言。

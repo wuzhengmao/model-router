@@ -980,12 +980,41 @@ func (h *Handler) serveChain(w http.ResponseWriter, r *http.Request, proto proto
 	start := time.Now()
 	reqModel, _ := requestModel(body)
 
+	// §24.35 M212/M220：路由前读取 pin 头。pinLog 是写进 route 行的值；
+	// 没带头，或全局锁定时带了空值（M217），都记为 "none"。
+	pin, pinPresent := requestPin(r)
+	pinLog := "none"
+	if pinPresent && pin != "" {
+		pinLog = pin
+	}
+
 	locked := -1
 	if ps := h.protocolRuntime(proto); ps != nil {
 		locked = ps.lockedIndex()
 	}
 	var chain []*candidate
 	lockedMode := locked >= 0 && locked < len(insts)
+	var pinnedCand *candidate
+	if !lockedMode && pinPresent {
+		// §24.35 M214：空值或未知实例名是客户端错误，绝不静默回退到自动路由。
+		// §24.35 M215：命中的实例处于 open 或 exhausted 时直接拒绝，不转发。
+		// §24.35 M213：findInstanceByName 只在当前协议的实例集中查找。
+		if pin == "" {
+			writeProtocolError(w, proto, http.StatusBadRequest, errInvalidPinnedInstance)
+			return
+		}
+		pinnedInst := findInstanceByName(insts, pin)
+		if pinnedInst == nil {
+			writeProtocolError(w, proto, http.StatusBadRequest, errInvalidPinnedInstance)
+			return
+		}
+		if reason := pinUnavailableReason(pinnedInst); reason != "" {
+			writeProtocolError(w, proto, http.StatusServiceUnavailable,
+				fmt.Sprintf("pinned instance unavailable: %s (%s)", pin, reason))
+			return
+		}
+		pinnedCand = mappedCandidate(proto, pinnedInst, body)
+	}
 	var lockedCand *candidate
 	if lockedMode {
 		// §24.25 M93: the pinned instance is always first, then every other
@@ -1001,6 +1030,9 @@ func (h *Handler) serveChain(w http.ResponseWriter, r *http.Request, proto proto
 			}
 			chain = append(chain, mappedCandidate(proto, inst, body))
 		}
+	} else if pinnedCand != nil {
+		// §24.35 M216：pin 的候选链只含一个实例，不包含同协议其他实例，也不补漏。
+		chain = []*candidate{pinnedCand}
 	} else {
 		chain = buildChainFrom(proto, insts, body)
 	}
@@ -1036,6 +1068,10 @@ func (h *Handler) serveChain(w http.ResponseWriter, r *http.Request, proto proto
 		} else {
 			attempts = append(attempts, rest...)
 		}
+	} else if pinnedCand != nil {
+		// §24.35 M216：pin 是唯一尝试；可用性已由 M215 检查，因此不再做
+		// open/exhausted 过滤。
+		attempts = []*candidate{pinnedCand}
 	} else {
 		for _, cand := range chain {
 			if cand.inst.isExhausted() {
@@ -1071,14 +1107,14 @@ func (h *Handler) serveChain(w http.ResponseWriter, r *http.Request, proto proto
 				stickyState = "hit:" + instName
 			}
 		}
-		logRouteSession(session, sessionSrc, stickyState, attempts)
+		logRouteSession(session, sessionSrc, stickyState, pinLog, attempts)
 	}
 
 	// plan is the first round plus the §24.21 fallback round. fallbackStart
 	// separates the rounds so the monitor reports the right retry reason.
 	plan := attempts
 	fallbackStart := len(attempts)
-	if !lockedMode && !allExhausted {
+	if !lockedMode && pinnedCand == nil && !allExhausted {
 		seen := make(map[*instanceRuntime]bool, len(insts))
 		for _, cand := range attempts {
 			seen[cand.inst] = true
@@ -1866,6 +1902,10 @@ func (h *Handler) tryCandidate(w http.ResponseWriter, r *http.Request, proto pro
 
 	copyHeader(outReq.Header, r.Header)
 	removeHopByHop(outReq.Header)
+	// §24.35 M221：pin 与会话头只在客户端与网关之间使用；转发会把实例拓扑与
+	// 内部会话标识泄漏给第三方上游。
+	outReq.Header.Del(pinHeader)
+	outReq.Header.Del(sessionHeader)
 	// ContentLength field is authoritative; a stale header would conflict with it.
 	outReq.Header.Del("Content-Length")
 	// Never forward the client's Accept-Encoding (§20.2): with the header absent

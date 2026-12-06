@@ -1759,7 +1759,7 @@ body.json-mode main { flex: 1 1 auto; min-height: 0; display: flex; flex-directi
 - 插入点在 `serveChain` 的「首轮 `attempts` 构造完毕」与「`plan := attempts`」之间。`lockedMode` 或 `allExhausted` 时只查询记忆用于日志、不做提升：锁定实例恒排第一（M193），全耗尽时没有候选可提升。
 - `promoteSticky(attempts, name)` 在 `attempts` 中按实例名找到记忆实例；仅当该实例 `sticky=true`、`!isOpen()`、`!isExhausted()` 时把它移到下标 0，其余候选保持相对顺序。条件不满足时返回 false 且 `attempts` 原样不动，因此失败换下一个、§24.21 补漏、熔断计数、锁定转交、非 2xx 分类与超时语义全部沿用原逻辑（M15hm）。
 - 不切回（M191）与跨到非 sticky 不提升（M192）都由「记忆随成功更新」+「提升前检查 sticky」直接得出，没有额外的方向或配置顺序判断。
-- 每个 `src != "none"` 的请求打印一行 `route session=<8hex> src=<header|metadata> sticky=<hit:实例|miss|off> order=<实例1,实例2,...>`。`order` 是提升后的首轮 `attempts`（不含 §24.21 补漏轮），实例名用 `,` 分隔；记忆未命中为 `miss`，命中但被 sticky/open/exhausted/锁定/不在候选链中拒绝为 `off`，实际提升（或本就在首位且条件满足）为 `hit:<实例名>`。
+- 每个 `src != "none"` 的请求打印一行 `route session=<8hex> src=<header|metadata> sticky=<hit:实例|miss|off> pin=<none|实例名> order=<实例1,实例2,...>`。`order` 是提升后的首轮 `attempts`（不含 §24.21 补漏轮），实例名用 `,` 分隔；记忆未命中为 `miss`，命中但被 sticky/open/exhausted/锁定/不在候选链中拒绝为 `off`，实际提升（或本就在首位且条件满足）为 `hit:<实例名>`。`pin` 字段由 §24.35 M220 新增，语义见 §52。
 
 ### 51.3 上游缓存观测（M195/M196）
 
@@ -1775,3 +1775,35 @@ body.json-mode main { flex: 1 1 auto; min-height: 0; display: flex; flex-directi
 - **D-M31-2 记忆按协议隔离**：同一 `session_id` 在两种协议下是两条独立条目，避免 OpenAI 与 Anthropic 的缓存域互相污染。
 - **D-M31-3 首轮日志只覆盖首轮**：`order` 只反映首轮 `attempts`；§24.21 补漏轮不进入 `order`，与「粘性只影响首次尝试次序」的口径一致。
 - **未覆盖**：会话记忆不落盘，进程重启或热重载（`reload` 经 `buildState` 重建 Handler）后清零，每个活跃会话首次请求各 miss 一次；多副本部署时各副本各自记忆。上下文压缩后的第一次请求本身不会命中缓存，粘性只保证之后的请求回到同一上游。
+
+## 52. 第三十一轮：会话级路由锁定（§24.35 M211–M222）
+
+### 52.1 请求头与拒绝口径（M212–M215）
+
+- `internal/proxy/sticky.go` 新增私有头常量 `pinHeader = "x-model-router-pin"` 与 `requestPin(r)`：用 `Header.Values` 取第一项并 `TrimSpace`，同时返回 `present`，以区分「没带头」（自动路由）与「带了空值」（M214 的客户端错误）。
+- `serveChain` 在 `lockedMode` 判定之后、候选链构造之前处理 pin，并且只在未全局锁定时校验。`findInstanceByName(insts, pin)` 只在本次协议的实例列表（`h.byProtocol[proto]`）内查找（M213）；空/纯空白或找不到 → `writeProtocolError(..., 400, "invalid pinned instance")`。`pinUnavailableReason` 复用 `displayState()`（配额优先于熔断）：`exhausted` → `quota exhausted`、`open` → `breaker open`，返回 503 `pinned instance unavailable: <实例名> (<原因>)`，不发起上游请求、不等待恢复（M215）。
+- 两类拒绝都在 `trackRequest` 之前返回，因此不进入 WS 事件与 `/api/stats`，也不触发熔断计数。这与「请求体读取失败」等入口级 400 一致；M222 只要求不扩事件/统计字段，未要求把 pin 拒绝计入请求统计。
+- 全局锁定时完全跳过上述校验：pin 为空或指向不存在的实例也不改变锁定链，只把去空白后的值写入 route 日志（空值记 `none`）。这是 M217「lockedMode 行为完全不变」的直接实现。
+
+### 52.2 候选链、熔断与粘性（M216/M218/M219）
+
+- pin 命中且可用时，`pinnedCand = mappedCandidate(proto, inst, body)`，与 `lockedCandidate` 同款：能解析角色/模型则使用该实例自己的映射，解析不出则保留客户端模型。`chain` 与首轮 `attempts` 都只含这一个候选；`plan` 的 §24.21 补漏分支以 `pinnedCand == nil` 为条件，因此 pin 请求无补漏、无降级、无 all-open 兜底。
+- 单候选失败沿用既有收尾：上游非 2xx 由 `lastUpstream` 分支原样转发；连接/响应头/读流类失败走既有 502 `upstream request failed`（M216）。
+- pin 不使用 `lockedExempt`：`tryCandidate` 的 `lockedExempt=false`，实例自己的 `timeout`、流式空闲/首包/吞吐判定与 `recordFailure`/`recordSuccess` 全部照旧（M219）。只有全局锁定候选继续按 §24.25 豁免。
+- 粘性块不增加 pin 专用分支：pin 链只有一个候选，`promoteSticky` 最多把它留在原位；记忆命中且实例 `sticky=true` 时日志为 `hit:<pin>`，否则 `off`/`miss`。成功出口照常 `rememberSession`，因此解除 pin 后同一会话可命中原 pin 实例（M218）。
+- 全局锁定时 `lockedMode` 的链构造、补漏、锁定转交与熔断豁免全部按原实现运行，pin 只影响日志字段（M217）。
+
+### 52.3 route 日志与上游头（M220/M221）
+
+- `logRouteSession` 增加 `pin` 参数，格式为 `route session=<8hex> src=<header|metadata> sticky=<...> pin=<none|实例名> order=<...>`。`pin` 取去空白后的请求头；没带头，或全局锁定时带空值 → `none`；全局锁定时带非空值仍按原值记录（即使实例不存在）。pin 生效请求的 `order` 恒为单元素。
+- `tryCandidate` 在 `copyHeader`/`removeHopByHop` 之后显式 `Del(pinHeader)` 与 `Del(sessionHeader)`：两个头都只在客户端↔网关之间使用。后者是 M221 一并修正的存量泄漏——此前 `x-deepseek-harness-session-id` 会被原样转发给第三方上游。该删除对所有请求生效，不限于带 pin 的请求；其余 hop-by-hop、认证头与 `Accept-Encoding` 处理不变。
+- route 行仍只在 `sessionSrc != "none"` 时打印（§24.33 M194）。因此不带会话标识的 pin 请求能正常钉住实例，但没有 route 行；消费者可从监控事件的 `instName` 看到落点（M222）。
+
+### 52.4 决策与未覆盖
+
+- **D-M32-1 pin 校验放在 `serveChain` 而非 `ServeHTTP`**：校验需要该协议的实例集与 `lockedMode`；`ServeHTTP` 只有协议和 body，且 M217 要求先判断全局锁。
+- **D-M32-2 pin 拒绝不计入业务统计**：M222 只要求不扩字段，未要求拒绝进入 `/api/stats`；与入口级 400 一致，在 `trackRequest` 之前返回。若未来需要 pin 拒绝率，应显式新增统计口径，不能复用普通请求失败。
+- **D-M32-3 同时 open 与 exhausted 时 reason 取 `quota exhausted`**：与 `displayState()` 的既有优先级（配额优先于熔断）一致，避免同一实例因检查顺序不同报出不同原因。
+- **D-M32-4 空 pin 在全局锁定下不报 400**：M217 要求 `lockedMode` 行为完全不变；pin 仅被记录，去空白后为空时日志记 `none`。
+- **未覆盖**：pin 只按请求头生效，不写入会话记忆；客户端忘带头即回到自动路由（§24.35.3 已知限制）。
+- **未覆盖**：pin 请求自身不带会话标识时没有 `route` 行；这是既有 M194 口径，未为本条扩大日志条件。

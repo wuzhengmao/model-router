@@ -98,7 +98,7 @@ func TestStickyDisabledByConfig(t *testing.T) {
 		t.Fatalf("first status = %d, want 200", status)
 	}
 	line := stickyRouteLine(t, logs())
-	if want := "sticky=miss order=front,back"; !strings.Contains(line, want) {
+	if want := "sticky=miss pin=none order=front,back"; !strings.Contains(line, want) {
 		t.Errorf("first route line = %q, want %q", line, want)
 	}
 
@@ -107,7 +107,7 @@ func TestStickyDisabledByConfig(t *testing.T) {
 		t.Fatalf("second status = %d, want 200", status)
 	}
 	line = stickyRouteLine(t, logs())
-	if want := "sticky=off order=front,back"; !strings.Contains(line, want) {
+	if want := "sticky=off pin=none order=front,back"; !strings.Contains(line, want) {
 		t.Errorf("second route line = %q, want %q", line, want)
 	}
 	if got := front.calls(); got != 2 {
@@ -274,7 +274,7 @@ func TestStickyPromotesRememberedInstance(t *testing.T) {
 		t.Fatalf("second status = %d, want 200", status)
 	}
 	line := stickyRouteLine(t, logs())
-	if want := "sticky=hit:back order=back,front"; !strings.Contains(line, want) {
+	if want := "sticky=hit:back pin=none order=back,front"; !strings.Contains(line, want) {
 		t.Errorf("route line = %q, want %q", line, want)
 	}
 	if got := front.calls(); got != 1 {
@@ -310,7 +310,7 @@ func TestStickyOpenInstanceKeepsMemory(t *testing.T) {
 	back.setStatus(http.StatusInternalServerError)
 	stickySend(t, server.URL, `{"model":"gpt-x"}`, headers)
 	line := stickyRouteLine(t, logs())
-	if want := "sticky=off order=front"; !strings.Contains(line, want) {
+	if want := "sticky=off pin=none order=front"; !strings.Contains(line, want) {
 		t.Errorf("route line = %q, want %q", line, want)
 	}
 	if name, ok := handler.sessions.lookup(sessionKey{proto: protocolOpenAI, session: stickyHash("recovering")}); !ok || name != "back" {
@@ -324,7 +324,7 @@ func TestStickyOpenInstanceKeepsMemory(t *testing.T) {
 		t.Fatalf("third status = %d, want 200", status)
 	}
 	line = stickyRouteLine(t, logs())
-	if want := "sticky=hit:back order=back,front"; !strings.Contains(line, want) {
+	if want := "sticky=hit:back pin=none order=back,front"; !strings.Contains(line, want) {
 		t.Errorf("recovered route line = %q, want %q", line, want)
 	}
 }
@@ -357,7 +357,7 @@ func TestStickyExhaustedAndLockedNotPromoted(t *testing.T) {
 		stickySend(t, server.URL, `{"model":"gpt-x"}`, headers)
 
 		line := stickyRouteLine(t, logs())
-		if want := "sticky=off order=front"; !strings.Contains(line, want) {
+		if want := "sticky=off pin=none order=front"; !strings.Contains(line, want) {
 			t.Errorf("route line = %q, want %q", line, want)
 		}
 		if got := back.calls(); got != 1 {
@@ -378,7 +378,7 @@ func TestStickyExhaustedAndLockedNotPromoted(t *testing.T) {
 		stickySend(t, server.URL, `{"model":"gpt-x"}`, headers)
 
 		line := stickyRouteLine(t, logs())
-		if want := "sticky=off order=front,back"; !strings.Contains(line, want) {
+		if want := "sticky=off pin=none order=front,back"; !strings.Contains(line, want) {
 			t.Errorf("route line = %q, want %q", line, want)
 		}
 		if got := back.calls(); got != 1 {
@@ -407,7 +407,7 @@ func TestStickyNoSwitchBackAfterRecovery(t *testing.T) {
 		t.Fatalf("second status = %d, want 200", status)
 	}
 	line := stickyRouteLine(t, logs())
-	if want := "sticky=hit:b order=b,a"; !strings.Contains(line, want) {
+	if want := "sticky=hit:b pin=none order=b,a"; !strings.Contains(line, want) {
 		t.Errorf("route line = %q, want %q", line, want)
 	}
 	if got := a.calls(); got != 1 {
@@ -437,7 +437,7 @@ func TestStickyNonStickyInstanceNotPromoted(t *testing.T) {
 	stickySend(t, server.URL, `{"model":"gpt-x"}`, headers)
 
 	line := stickyRouteLine(t, logs())
-	if want := "sticky=off order=a,c"; !strings.Contains(line, want) {
+	if want := "sticky=off pin=none order=a,c"; !strings.Contains(line, want) {
 		t.Errorf("route line = %q, want %q", line, want)
 	}
 	if got := a.calls(); got != 2 {
@@ -468,7 +468,7 @@ func TestStickyTTLExpiry(t *testing.T) {
 	stickySend(t, server.URL, `{"model":"gpt-x"}`, headers)
 
 	line := stickyRouteLine(t, logs())
-	if want := "sticky=miss order=front,back"; !strings.Contains(line, want) {
+	if want := "sticky=miss pin=none order=front,back"; !strings.Contains(line, want) {
 		t.Errorf("route line = %q, want %q", line, want)
 	}
 	if got := back.calls(); got != 1 {
@@ -537,7 +537,7 @@ func TestStickyKeepsFallbackAndBreakerSemantics(t *testing.T) {
 	}
 
 	line := stickyRouteLine(t, logs())
-	if want := "sticky=hit:c order=c,b"; !strings.Contains(line, want) {
+	if want := "sticky=hit:c pin=none order=c,b"; !strings.Contains(line, want) {
 		t.Errorf("route line = %q, want %q", line, want)
 	}
 	if got := external.calls(); got != 1 {

@@ -26,7 +26,7 @@
 - **实例级会话粘性（可选）**：实例可声明 `sticky: true`。网关按会话标识记住每个会话上次成功的实例，下一次请求若该实例仍可用（未锁定、非 `open`、非 `exhausted`）就把它提到候选首位；只影响首次尝试次序，不改变失败回退/补漏/熔断/锁定语义（见「会话粘性与上游缓存观测」）。
 - **透传**：方法、路径、查询串、请求体（别名/角色命中时仅改顶层 `model`）与非认证请求头原样转发；响应原样回传，SSE 逐块 flush。
 - **上游认证分离**：OpenAI 实例使用 `Authorization: Bearer <api_key>`，Anthropic 实例使用 `x-api-key: <api_key>`；客户端 token 永不外传。
-- **请求日志**：每个请求打印 `req_model`（客户端原始模型）、`model`（实际转发模型）、`client`（客户端标识，十一级识别）、`ip`（来源 IP）与 `total`/`ttft`/`in`/`out`/`gen`（`gen` 满足吞吐门槛才显示数值，否则 `n/a`）。带会话标识的请求额外打印一行 `route session=... src=... sticky=... order=...`；成功行末尾附加上游缓存观测 `cache=read=<n> create=<n>`（无字段时 `cache=-`，只写日志，不进统计）。
+- **请求日志**：每个请求打印 `req_model`（客户端原始模型）、`model`（实际转发模型）、`client`（客户端标识，十一级识别）、`ip`（来源 IP）与 `total`/`ttft`/`in`/`out`/`gen`（`gen` 满足吞吐门槛才显示数值，否则 `n/a`）。带会话标识的请求额外打印一行 `route session=... src=... sticky=... pin=... order=...`；成功行末尾附加上游缓存观测 `cache=read=<n> create=<n>`（无字段时 `cache=-`，只写日志，不进统计）。
 - **模型列表（路径决定格式）**：`GET /v1/models` 固定返回 OpenAI 格式（含可选能力字段），`GET /anthropic/v1/models` 固定返回 Anthropic 官方 schema；不调上游。
 - **Web 配置页 `/admin`**：可视化模式（回退参数输入框、OpenAI/Anthropic 双 tab、添加实例时先选供应商或自定义、实例卡片可拖动排序、测试连接、查询上游模型、勾选/手动填写）+ JSON 高级模式（含 `fallback` 与分组 `instances`；校验通过才可保存）。
 - **实时请求监控（M9）**：管理页「实时监控」页面通过 WebSocket（`GET /api/ws`）接收 AI 请求的 `start`/`chunk`/`retry`/`end` 事件，以一张表格展示状态、方法/路径、请求模型→实例/上游、token、耗时、TTFT 与速率，**每行**在最右侧绘制自己的 trunk 时间轴（横轴从 0 到该请求结束，块间空隙即 TTFT/卡顿，重试切换点用竖线标注）。连接后先收到 snapshot（已结束 100 条 + 进行中 ≤200 条），因此切页/刷新不会空白；「清空」只移除已完成的行、保留进行中的请求与连接。
@@ -235,7 +235,8 @@ M5 及之后（跨平台 CI/Docker）见需求文档第 6 节。
   - 不切回：会话从 A 漂到 B 并成功后，即使 A 恢复也继续优先 B（缓存连续性优先于配置顺序）。
   - 跨到 `sticky=false` 的实例后不据此提升：免费/优先实例恢复后自动回归配置顺序。
   - 粘性只影响首次尝试次序；失败换下一个、§24.21 补漏、熔断计数、锁定转交、非 2xx 分类与超时判定全部不变。
-- 每个带会话标识的请求打印一行：`route session=<8位hex> src=<header|metadata> sticky=<hit:实例名|miss|off> order=<实例1,实例2,...>`。`order` 是本次首轮实际尝试顺序（不含补漏轮）。
+- **会话级路由锁定（§24.35）**：请求头 `x-model-router-pin: <实例名>` 把当前请求钉在指定实例上；实例名为空/纯空白/不存在返回 400 `invalid pinned instance`，实例熔断或配额耗尽返回 503 `pinned instance unavailable: <实例名> (<原因>)`，不切换、不补漏、不等待恢复。全局实例锁定优先于该头。pin 请求照常更新粘性记忆与熔断计数；`x-model-router-pin` 与 `x-deepseek-harness-session-id` 均不会转发上游。
+- 每个带会话标识的请求打印一行：`route session=<8位hex> src=<header|metadata> sticky=<hit:实例名|miss|off> pin=<none|实例名> order=<实例1,实例2,...>`。`order` 是本次首轮实际尝试顺序（不含补漏轮）。
 - 成功日志行追加缓存观测：`cache=read=<n> create=<n>`。Anthropic 取 `cache_read_input_tokens` / `cache_creation_input_tokens`（`message_start.message.usage` 或 `message_delta.usage`）；OpenAI 兼容取 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`（hit→read、miss→create）。缺字段打 `cache=-`，只出现一项时另一项打 `0`。这些数字**只写日志**，不进 `/api/stats`、不进 WS 事件、不改变入/出 token 口径。
 
 ```json

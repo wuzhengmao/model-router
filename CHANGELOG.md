@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- 会话级路由锁定（§24.35 M211–M222）：新增私有请求头 `x-model-router-pin: <实例名>`，网关只在请求所在协议的实例集内解析；空值/纯空白/未知实例返回 400 `invalid pinned instance`，命中实例熔断或配额耗尽返回 503 `pinned instance unavailable: <实例名> (<原因>)`，不切换、不补漏、不等待恢复。可用时候选链只含该实例并使用它自己的映射模型；全局实例锁定优先于 pin（pin 仅记录、不生效）；pin 请求照常更新粘性记忆并计入熔断计数。`route` 日志新增 `pin=<none|实例名>` 字段；`x-model-router-pin` 与既有的 `x-deepseek-harness-session-id` 均不再转发上游（后者为存量泄漏修正）。WS 事件、`/api/stats` 与快照不新增字段。
+
 ### Changed
 
 - 全仓库脱敏：文档、示例配置与测试夹具中的内部部署标识统一替换为中性占位值——内网地址改为 RFC 5737 文档网段

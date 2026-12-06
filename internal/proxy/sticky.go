@@ -21,7 +21,13 @@ const (
 	// sessionHeader carries the session id of clients that do not send
 	// metadata (dsh sends it on every call).
 	sessionHeader = "x-deepseek-harness-session-id"
+	// §24.35 M212：pinHeader 声明本请求要钉住的实例名；该头只在客户端与
+	// 网关之间使用，构造上游请求前必须删除。
+	pinHeader = "x-model-router-pin"
 )
+
+// errInvalidPinnedInstance 是 M214 对空值、纯空白或未知实例名的客户端错误。
+const errInvalidPinnedInstance = "invalid pinned instance"
 
 // sessionKey scopes the memory per protocol: the same session id on the
 // anthropic and openai sides never shares an entry (M189).
@@ -123,6 +129,40 @@ func requestSession(r *http.Request, body []byte) (key, src string) {
 	return "", "none"
 }
 
+// requestPin 返回 §24.35 M212 的 pin（已去空白）以及请求是否带了该头。
+// 该区分是必要的：没带头表示自动路由，带了空值则由 M214 拒绝。
+func requestPin(r *http.Request) (name string, present bool) {
+	values := r.Header.Values(pinHeader)
+	if len(values) == 0 {
+		return "", false
+	}
+	return strings.TrimSpace(values[0]), true
+}
+
+// findInstanceByName 实现 M213 的协议隔离：serveChain 传入的是
+// h.byProtocol[proto]，因此同名实例不会跨协议命中。
+func findInstanceByName(insts []*instanceRuntime, name string) *instanceRuntime {
+	for _, inst := range insts {
+		if inst.name == name {
+			return inst
+		}
+	}
+	return nil
+}
+
+// pinUnavailableReason 实现 M215。displayState 沿用既有优先级
+// （配额耗尽优先于熔断），因此同时不可用时报告的原因与 /api/stats 一致。
+func pinUnavailableReason(inst *instanceRuntime) string {
+	state, _, _ := inst.displayState()
+	switch state {
+	case stateExhausted:
+		return "quota exhausted"
+	case stateOpen:
+		return "breaker open"
+	}
+	return ""
+}
+
 // promoteSticky moves the remembered instance to the front of the first-round
 // attempts (M190). The remaining candidates keep their relative order. It
 // returns false without touching attempts when the entry names no candidate or
@@ -157,13 +197,13 @@ func (h *Handler) rememberSession(session string, proto protocol, inst *instance
 	h.sessions.remember(sessionKey{proto: proto, session: session}, inst.name)
 }
 
-// logRouteSession emits the one-line §24.33 M194 routing trace. order is the
-// first-round attempt order after the sticky promotion.
-func logRouteSession(session, src, sticky string, attempts []*candidate) {
+// logRouteSession 输出 §24.33 M194 的单行选路日志。order 是粘性提升后的
+// 首轮尝试顺序；§24.35 M220 追加 pin 字段，未声明有效 pin 时为 "none"。
+func logRouteSession(session, src, sticky, pin string, attempts []*candidate) {
 	names := make([]string, 0, len(attempts))
 	for _, cand := range attempts {
 		names = append(names, cand.inst.name)
 	}
-	log.Printf("route session=%s src=%s sticky=%s order=%s",
-		session, src, sticky, strings.Join(names, ","))
+	log.Printf("route session=%s src=%s sticky=%s pin=%s order=%s",
+		session, src, sticky, pin, strings.Join(names, ","))
 }
