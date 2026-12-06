@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-06
+
+### Added
+
+- WS 事件携带会话标识（§24.34 M199–M210）：`start`、`retry` 事件与 `snapshot` 帧新增可选字段 `session`，
+  值为 §24.33 已解析出的会话标识短哈希，与 `route` 日志完全一致；无法识别会话时省略该字段。
+  这不改变会话识别逻辑、转发字节、粘性判定与统计口径，只是把既有信息暴露给事件消费者，
+  使外部工具（如 DSH 的路由徽章插件）能按会话挑出属于自己的请求。
+
+## [0.1.9] - 2026-11-21
+
+### Added
+
+- 实例级会话粘性与上游缓存观测（§24.33 M187–M198）：实例配置新增可选布尔 `sticky`（缺省 `false`，旧配置行为不变；可视化配置页保存时原样保留）。网关按会话标识记住「该会话上一次成功选到的实例」，键来源两级——优先 HTTP 头 `x-deepseek-harness-session-id`（dsh 每次调用都发），其次请求体 `metadata.user_id` 里解析出的 `session_id`（claude-code 用），都没有则不参与粘性；记忆 TTL 30 分钟、上限 2048 条按最久未更新淘汰、只在成功时写入。选路为**弱粘性**：记忆中的实例若 `sticky=true` 且当前可用（未锁定、非 `open`、非 `exhausted`），只把它提到候选首位，其余仍按配置顺序；任一条件不满足则完全按原链序。不改变「从第一个 closed 起按链序试、失败换下一个」的既有语义，不引入负载均衡；不因配置顺序把会话从健康的实例拽回；跨到 `sticky=false` 的实例后不据此提升（免费实例恢复即自动回归）。锁定优先级高于粘性。每个带会话标识的请求新增一行 `route session=<前8位> src=<header|metadata|none> sticky=<hit:实例|miss|off> order=<实例1,实例2,...>` 日志。同时从上游 usage 提取缓存指标并追加到既有成功日志行末尾 `cache=read=<n> create=<n>`（Anthropic 取 `cache_read_input_tokens`/`cache_creation_input_tokens`，OpenAI 兼容取 `prompt_cache_hit_tokens`/`prompt_cache_miss_tokens`，hit 映射 read、miss 映射 create，缺字段打 `cache=-`）；缓存数字**只写日志**，不进 `/api/stats`、不进 WS 事件、不改变 token 口径。
+
+### Changed
+
+- 测试同步：新增会话粘性与缓存观测相关测试（覆盖来源优先级、弱粘性提升、非 sticky 不提升、TTL 过期、LRU 淘汰、锁定优先、open/exhausted 不提升、不切回、缓存字段两种协议解析与缺字段、配置页保留 `sticky`）；`docs/design.md` 与 `docs/tests.md` 各新增一节；`README.md` 补充 `sticky` 字段说明与选路口径。
+
 ## [0.1.8] - 2026-11-20
 
 ### Added

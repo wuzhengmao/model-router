@@ -577,7 +577,7 @@ OpenAI：`{"error":{"message","type","code"}}`；Anthropic：`{"type":"error","e
 - 先取 `X-Forwarded-For` 首段（按 `,` 切分、trim；为空或 `unknown` 视为缺失）；
 - 否则取 `r.RemoteAddr` 的 host 部分（去掉端口）；
 - 不采信 `X-Real-IP`，不做 GeoIP / 反向 DNS。
-- **容器限制**：docker bridge 网络下容器看到的来源是 docker 网关地址（如 `172.18.0.1`），不是真实客户端 IP；需要真实 IP 时用 `network_mode: host` 或前置反代透传 `X-Forwarded-For`（README 同步写明）。
+- **容器限制**：docker bridge 网络下容器看到的来源是 docker 网桥的网关地址，不是真实客户端 IP；需要真实 IP 时用 `network_mode: host` 或前置反代透传 `X-Forwarded-For`（README 同步写明）。
 
 ### 22.3 日志行
 
@@ -613,7 +613,7 @@ OpenAI：`{"error":{"message","type","code"}}`；Anthropic：`{"type":"error","e
 每请求结束打印一行，字段顺序固定：
 
 ```
-POST /v1/messages -> req_model="opus[1m]" model="mti-flash" (anthropic) client=claude-code/2.1.323 ip=172.18.0.1 total=2.82s ttft=0.71s in=31 out=300 gen=142 t/s
+POST /v1/messages -> req_model="opus[1m]" model="deepseek-chat" (anthropic) client=claude-code/2.1.323 ip=192.0.2.10 total=2.82s ttft=0.71s in=31 out=300 gen=142 t/s
 ```
 
 | 字段 | 说明 |
@@ -938,8 +938,8 @@ JSON 形状：
   "ttft": {"p50": 132.0, "p95": 410.0},
   "duration": {"p50": 900.0, "p95": 2400.0},
   "inTokens": 1200, "outTokens": 3400, "avgTps": 42.1, "retries": 2,
-  "instances": [{"name":"MTI","requests":12,"percent":100.0,"success":11,"failed":1,"inTokens":1200,"outTokens":3400,"avgTtftMs":120.5,"avgTps":40.2,"degraded":false}],
-  "recentErrors": [{"ts":1700000000000,"status":502,"instName":"MTI","upstreamModel":"m","model":"sonnet","error":"…"}]
+  "instances": [{"name":"DeepSeek","requests":12,"percent":100.0,"success":11,"failed":1,"inTokens":1200,"outTokens":3400,"avgTtftMs":120.5,"avgTps":40.2,"degraded":false}],
+  "recentErrors": [{"ts":1700000000000,"status":502,"instName":"DeepSeek","upstreamModel":"m","model":"sonnet","error":"…"}]
 }
 ```
 
@@ -1109,8 +1109,8 @@ body.monitor-mode main { flex: 1 1 auto; min-height: 0; display: flex; flex-dire
   "inTokens": 1200, "outTokens": 3400,
   "genOutTokens": 3000, "genMs": 71000,
   "retries": 2,
-  "instances": [{"name":"MTI","requests":12,"success":11,"failed":1,"inTokens":1200,"outTokens":3400,"ttftCount":12,"ttftSumMs":1440,"genOutTokens":3000,"genMs":71000}],
-  "recentErrors": [{"ts":1700000000000,"status":502,"instName":"MTI","upstreamModel":"m","model":"sonnet","error":"…"}]
+  "instances": [{"name":"DeepSeek","requests":12,"success":11,"failed":1,"inTokens":1200,"outTokens":3400,"ttftCount":12,"ttftSumMs":1440,"genOutTokens":3000,"genMs":71000}],
+  "recentErrors": [{"ts":1700000000000,"status":502,"instName":"DeepSeek","upstreamModel":"m","model":"sonnet","error":"…"}]
 }
 ```
 
@@ -1739,3 +1739,37 @@ body.json-mode main { flex: 1 1 auto; min-height: 0; display: flex; flex-directi
 - **未覆盖**：2xx 但不是 SSE 的响应按「零事件 EOF」判失败，符合 M178 的流式前提，但没有额外提示内容类型不符。
 - **未覆盖**：usage 是 best-effort——上游完全不返回 usage 时（部分 OpenAI 兼容实现不会在流末尾发送 usage chunk），测试仍按 M178 判成功，但 token 统计保持 0。
 - **未覆盖**：项目没有浏览器自动化测试，M15gy 的列位置、跳转、按钮禁用与 TEST 标记由静态 HTML 契约断言覆盖。
+
+## 51. 第三十轮：实例级会话粘性与上游缓存观测（§24.33 M187–M198）
+
+### 51.1 会话标识与记忆（M187/M189）
+
+- `config.Instance` 新增可选布尔 `sticky`（`json:"sticky,omitempty"`，缺省 `false`）；`NewWithOptions` 把它复制到 `instanceRuntime.sticky`。旧配置不写该字段时行为与 0.1.8 完全一致（M197）；`Instances.UnmarshalJSON` 的 `DisallowUnknownFields` 因此也接受该字段。
+- `requestSession(r, body)` 按两级来源取会话标识：① 请求头 `x-deepseek-harness-session-id`（去空白后非空即用）；② 请求体 `metadata.user_id` 内嵌 JSON 的 `session_id`，直接复用 §24.26 M116 的 `sessionHash`。两级来源都对标识做 sha256 并取前 4 字节，输出 8 位小写 hex，因此日志里不会出现客户端标识原文；`src` 分别记为 `header` / `metadata`，都没有时为 `"none"`，此时既不查询也不写入记忆（M15he）。
+- 记忆是 `Handler.sessions`（`sessionMemory`）：进程内 `map[sessionKey]sessionMemoryEntry`，`sync.Mutex` 保护；`sessionKey` 为 `{proto, session}`，同一标识在 OpenAI 与 Anthropic 下互不影响（M189）。
+- TTL 30 分钟，自条目最后一次更新起算；`lookup` 读到过期条目时删除并按 miss 处理。条目上限 2048：写入新会话且已达上限时先清理过期条目，仍满则淘汰 `updated` 最早的条目。
+- 只有成功请求写记忆：`tryCandidate` 的三个成功出口（空流按成功提交、流正常结束、非流式正常结束）在 `h.recordSuccess` 之后调用 `h.rememberSession`；失败候选、慢流/空闲/截断等已提交但判定失败的路径都不写，也不改既有条目。
+- 记忆写入独立于 `recordSuccess`：后者在锁定协议下跳过熔断记账，而锁定期间的成功仍应记住实例，解锁后立即受益。写记忆不触碰任何熔断/配额状态。
+- 因为记忆只记录成功实例，M192 自然成立：会话上次成功落在 `sticky=false` 的实例时记忆照常写入，只是下次不提升它；免费实例恢复后配置顺序重新生效。
+
+### 51.2 弱粘性选路与 route 日志（M190–M194）
+
+- 插入点在 `serveChain` 的「首轮 `attempts` 构造完毕」与「`plan := attempts`」之间。`lockedMode` 或 `allExhausted` 时只查询记忆用于日志、不做提升：锁定实例恒排第一（M193），全耗尽时没有候选可提升。
+- `promoteSticky(attempts, name)` 在 `attempts` 中按实例名找到记忆实例；仅当该实例 `sticky=true`、`!isOpen()`、`!isExhausted()` 时把它移到下标 0，其余候选保持相对顺序。条件不满足时返回 false 且 `attempts` 原样不动，因此失败换下一个、§24.21 补漏、熔断计数、锁定转交、非 2xx 分类与超时语义全部沿用原逻辑（M15hm）。
+- 不切回（M191）与跨到非 sticky 不提升（M192）都由「记忆随成功更新」+「提升前检查 sticky」直接得出，没有额外的方向或配置顺序判断。
+- 每个 `src != "none"` 的请求打印一行 `route session=<8hex> src=<header|metadata> sticky=<hit:实例|miss|off> order=<实例1,实例2,...>`。`order` 是提升后的首轮 `attempts`（不含 §24.21 补漏轮），实例名用 `,` 分隔；记忆未命中为 `miss`，命中但被 sticky/open/exhausted/锁定/不在候选链中拒绝为 `off`，实际提升（或本就在首位且条件满足）为 `hit:<实例名>`。
+
+### 51.3 上游缓存观测（M195/M196）
+
+- `attemptMetrics` 新增 `cacheRead`/`cacheCreate`/`hasCache`，只用于成功日志。`sseUsage` 新增 `prompt_cache_hit_tokens`/`prompt_cache_miss_tokens`；`cacheCounters()` 把 Anthropic 的 `cache_read_input_tokens`/`cache_creation_input_tokens` 与 OpenAI 兼容的 hit/miss 统一成 read/create 两组，并按字段分别报告是否存在。
+- 流式：`sseState.observeCache` 在 `message_start.message.usage` 与 `message_delta.usage`（以及 OpenAI chunk 的 `usage`）上逐字段覆盖，后到者优先；只带一个计数的帧不会清掉另一个计数。非流式：`parseUsage` 从顶层 `usage` 取同一组字段。`tryCandidate` 把 `sseOutcome.state` / `usageTokens` 的缓存值复制进 `attemptMetrics`。
+- `logRequest` 的完整成功行（带 `↑in ↓out` 的那支，D3）在 token 段之后追加 `cache=read=<n> create=<n>`；完全没有缓存字段时追加 `cache=-`；只有一项时另一项为 0。缺 usage 的 D2 行不追加。
+- 这些数字只存在于 `attemptMetrics`，不参与 `stats.finish`、`/api/stats`、WS 事件与 `inTokens`/`outTokens` 口径（M196）。Anthropic 输入 token 仍按 §24.15 M17 把 cache 两项计入总量，这是既有口径，不是缓存观测新增的。
+
+### 51.4 配置页与决策
+
+- `internal/web/index.html` 的 `newInstance` 增加 `sticky: false`，`normalizeInstance` 读取 `raw.sticky === true`，`buildConfigWithoutFallback` 在 `inst.sticky === true` 时写回 `item.sticky`，实例卡片新增「会话粘连（sticky）」勾选框。配置页保存不再静默关闭该功能（M15hq）。
+- **D-M31-1 记忆键用 8 位短哈希**：日志与记忆共用同一个 8 位 hex，避免把客户端会话 id 写进日志；32 位空间理论上可能碰撞，但弱粘性下最坏结果是两个会话共享一次提升，不影响正确性。
+- **D-M31-2 记忆按协议隔离**：同一 `session_id` 在两种协议下是两条独立条目，避免 OpenAI 与 Anthropic 的缓存域互相污染。
+- **D-M31-3 首轮日志只覆盖首轮**：`order` 只反映首轮 `attempts`；§24.21 补漏轮不进入 `order`，与「粘性只影响首次尝试次序」的口径一致。
+- **未覆盖**：会话记忆不落盘，进程重启或热重载（`reload` 经 `buildState` 重建 Handler）后清零，每个活跃会话首次请求各 miss 一次；多副本部署时各副本各自记忆。上下文压缩后的第一次请求本身不会命中缓存，粘性只保证之后的请求回到同一上游。

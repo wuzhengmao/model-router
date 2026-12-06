@@ -42,7 +42,7 @@ func chunkSnapshotKeys(t *testing.T, snapshot monitorRequestSnapshot) map[string
 func TestSnapshotChunksListRecordsBlocks(t *testing.T) {
 	hub := newMonitorHub()
 	req := httptest.NewRequest("POST", "/v1/messages", nil)
-	tracker := hub.trackRequest(req, protocolAnthropic, "sonnet")
+	tracker := hub.trackRequest(req, protocolAnthropic, "sonnet", "")
 	start := time.Now()
 	for i := 0; i < 3; i++ {
 		tracker.chunk(start.Add(time.Duration(i)*time.Millisecond),
@@ -84,7 +84,7 @@ func TestSnapshotChunksListRecordsBlocks(t *testing.T) {
 	}
 
 	// A non-streaming request keeps an explicit empty array (not null).
-	plain := hub.trackRequest(req, protocolAnthropic, "sonnet")
+	plain := hub.trackRequest(req, protocolAnthropic, "sonnet", "")
 	plain.end(200, nil, attemptMetrics{})
 	latest := hub.stats.recentRequests()[0]
 	if latest.ChunksList == nil || len(latest.ChunksList) != 0 {
@@ -102,7 +102,7 @@ func TestSnapshotChunksListCompaction(t *testing.T) {
 	const total = 500
 	hub := newMonitorHub()
 	req := httptest.NewRequest("POST", "/v1/chat/completions", nil)
-	tracker := hub.trackRequest(req, protocolOpenAI, "gpt-x")
+	tracker := hub.trackRequest(req, protocolOpenAI, "gpt-x", "")
 	start := time.Now()
 	wantBytes, wantContent, wantDelta := 0, 0, 0
 	for i := 0; i < total; i++ {

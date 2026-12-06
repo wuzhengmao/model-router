@@ -17,7 +17,7 @@ import (
 // read.
 func recordTokenRequest(hub *monitorHub, proto protocol, instName string, status int, err error, in, out, chunks int) {
 	req := httptest.NewRequest("POST", "/v1/messages", nil)
-	tracker := hub.trackRequest(req, proto, "model-x")
+	tracker := hub.trackRequest(req, proto, "model-x", "")
 	tracker.begin(&candidate{inst: &instanceRuntime{name: instName}, model: "upstream-x"})
 	if chunks > 0 {
 		first := tracker.start.Add(100 * time.Millisecond)

@@ -8,7 +8,7 @@ import (
 
 func newTestTracker(hub *monitorHub, instName string) *requestMonitor {
 	request := httptest.NewRequest("POST", "/v1/messages", nil)
-	tracker := hub.trackRequest(request, protocolAnthropic, "sonnet")
+	tracker := hub.trackRequest(request, protocolAnthropic, "sonnet", "")
 	tracker.begin(&candidate{inst: &instanceRuntime{name: instName}, model: "upstream-x"})
 	return tracker
 }

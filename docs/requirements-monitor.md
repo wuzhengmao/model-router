@@ -280,7 +280,7 @@
 **D3 新增「客户端」列（来源 IP + 客户端/UA 两层合并）**
 
 - 表格新增一列，位置在「方法/路径」之后、「请求模型 / 实例·上游」之前：
-  - 上层（12px）：**来源 IP**（如 `172.18.0.1`）
+  - 上层（12px）：**来源 IP**（如 `192.0.2.10`）
   - 下层（11px，灰）：**客户端标识**——从 `User-Agent` 解析出 `名称/主.次`，**去掉 patch 与之后的版本号**。
 - UA 解析规则（🔒 按下表，首个匹配生效）：
 
@@ -1892,3 +1892,145 @@ M Plan 额度机制（官方文档 `platform.minimax.cn/docs/m-plan/usage-rules`
 - 测试成功清除 `exhausted` 只是「临时手动恢复」，它不改变余额事实——下一轮余额轮询仍会按真实余额把它打回 `exhausted`。真实配额耗尽时测试本身也会失败，所以不会出现「靠测试把耗尽实例一直留着用」的漏洞。
 - 测试计入业务统计后，每次测试会带入约 10K 输入 token，这些额度**真实计费并计入 `/api/stats` 的 `inTokens`**；频繁点击会增加费用并拉高输入 token 统计。
 - 带 10K 上下文后，测试更容易命中大请求慢路径，单次测试耗时可能明显高于 32 token 的裸 ping（最坏仍受 M179 的实例 `timeout` 限制）。
+
+## §24.33 实例级会话粘性与上游缓存观测（并入 0.1.9）
+
+### 24.33.0 背景
+
+Claude Code 在长会话里弹出 `Prompt cache does not cover the compacted conversation.`。排查结论（2026-11-21 生产实证）：
+
+1. **prompt cache 由各上游自己维护，跨上游必然全部 miss。** 生产机直连网关的对照实验（同一段约 8600 token 的 system，带 `cache_control: {"type":"ephemeral"}`）：
+
+   | 场景 | 第一轮 input / cache_read | 第二轮 input / cache_read |
+   |---|---|---|
+   | 同上游 DeepSeek 官方 | 8619 / 0 | **181 / 8448** |
+   | 同上游 MiniMax | 8396 / 128 | **93 / 8448** |
+   | 同上游 MTI/deepseek | 8619 / 0 | **181 / 8448** |
+   | 跨上游 DeepSeek → MiniMax | 9659 / 0 | **9453 / 128** |
+
+   即网关转发对缓存零损害，问题在「同一会话每次落到不同上游」。
+
+2. **生产日志实证漂移**：一个 claude-code 会话（`claude-sonnet-5`）在 10 分钟内依次落到 `DeepSeek/deepseek-flash` → `MTI/deepseek/deepseek-v4.1-flash` → `MiniMax/MiniMax-M3.1-Flash` → `MTI/qwen/qwen3.8-flash`，最后才稳定在 MiniMax。
+
+3. **成本与体验影响**：MTI 提供的实例免费、其余收费，用户的首要诉求是「优先用免费的」。未命中缓存时输入按全价计费（实验数据约差 8–10 倍），首字延迟从 0.3–0.5s 涨到 4.4–9.6s（42 万 token prefill 实测）。
+
+4. **用户拍板**：做本节的「实例级 sticky 属性 + 会话记忆」；**不做** 429 退避重试改造。
+
+5. **会话标识的现成来源**：dsh 每次调用 LLM 都带 HTTP 头 `x-deepseek-harness-session-id`（源码 `dsh-llm-deepseek/src/adapter.ts` 里 `'x-deepseek-harness-session-id': String(options.sessionId)`，取值来自 `dsh-agent-loop` 的 `sessionId: this.session.id`），并额外带 `x-deepseek-harness-user-id` 与压缩请求专用的 `x-deepseek-harness-compact: 1`；它**不发** `metadata`。Claude Code 则把会话标识放在请求体 `metadata.user_id`（JSON 字符串）的 `session_id` 里。因此本特性不需要任何客户端插件，网关侧同时支持两种来源即可。
+
+### 24.33.1 决策
+
+**M187 会话标识的两级来源。** 取会话标识时按以下顺序：① HTTP 请求头 `x-deepseek-harness-session-id`（非空即用）；② 请求体 `metadata.user_id` 中解析出的 `session_id`（沿用 §24.26 M116 的既有解析）；③ 都没有则本次请求无会话标识，走原链序、不参与粘性。日志需打出实际来源，取值 `src=header|metadata|none`，便于上线后一眼确认 dsh 的头是否真的到达。
+
+**M188 实例配置新增可选布尔 `sticky`。** 缺省 `false`。只有 `sticky=true` 的实例参与会话粘性。该字段必须能被可视化配置页原样保留（写入时不得静默丢弃，参照 §24.31 对 `balance` 字段的处理）。
+
+**M189 会话记忆。** 键为会话标识字符串（按协议分开存放，同一会话标识在 anthropic 与 openai 各自的记忆互不影响），值为该会话上一次**成功**选到的实例名。TTL 30 分钟，自该条目最后一次更新起算；条目总数上限 2048，超出按最久未更新淘汰。只有请求在该实例上成功（响应已提交）才写入/更新记忆，候选失败不写、不改既有记忆。
+
+**M190 弱粘性选路。** 若某会话命中记忆、且记忆中的实例 `sticky=true`、且该实例当前可用（未锁定、未处于 `open`、未 `exhausted`），则把该实例提到候选序列的**首位**，其余候选仍按配置顺序排列。任一条件不满足则**完全按原链序**，不做任何调整。本特性**不改变**「从第一个 closed 起按链序逐个尝试、失败则换下一个」的既有语义，也不引入负载均衡或轮询。
+
+**M191 不切回。** 会话在实例 A 成功后若因 A 不可用漂到实例 B 并成功，记忆改为 B；此后即使 A 先恢复可用，只要 B 仍满足 M190 的三个条件就继续优先 B，不因配置顺序把会话拽回 A。理由是缓存连续性优先于配置顺序，且避免「实例恢复即抖动」再次触发 miss。
+
+**M192 跨到非 sticky 实例后不提升。** 若会话上次成功落在 `sticky=false` 的实例（例如收费上游），下次不据此提升任何实例，仍按配置顺序从第一个可用实例开始。这样免费实例恢复后会自动回到免费层，不会被收费实例粘住。
+
+**M193 锁定优先于粘性。** 存在锁定实例时 §24.25 M93 的「锁定实例恒排第一」优先，粘性只在非锁定路径上生效，不得把非锁定实例提到锁定实例之前。
+
+**M194 选路日志。** 每个带会话标识的请求打一行：`route session=<标识前 8 位> src=<header|metadata|none> sticky=<hit:实例名|miss|off> order=<实例1,实例2,...>`，其中 `order` 为本次实际尝试顺序（实例名用 `/` 分隔会与路径混淆，改用 `,`）。`sticky=off` 表示该会话记忆中的实例不满足 M190 条件（并在 `order` 中原样体现）。
+
+**M195 上游缓存字段观测。** 从上游响应的 usage 中提取缓存指标：Anthropic 协议取 `cache_creation_input_tokens` 与 `cache_read_input_tokens`（出现在 `message_start.message.usage` 或 `message_delta.usage`）；OpenAI 兼容协议的 `usage` 里取 `prompt_cache_hit_tokens` 与 `prompt_cache_miss_tokens`。在既有的请求成功日志行 `-> <实例>/<模型> in <时长> ↑<输入> ↓<输出>` 末尾追加 `cache=read=<n> create=<n>`；缺字段打 `cache=-`，只出现一项时另一项打 `0`。该观测用于验证粘性是否真的提高了缓存命中率。
+
+**M196 缓存观测不进统计。** M195 新增的缓存数字**只写日志**，不进入 `/api/stats`、不进入 WS 事件、不改变 `inTokens`/`outTokens` 的口径。
+
+**M197 兼容性。** `sticky` 是新增可选字段，旧配置不写即为 `false`，行为与 0.1.8 完全一致。不新增 API 端点，不改任何既有端点契约。
+
+**M198 版本。** 本条并入 0.1.9。
+
+### 24.33.2 验收
+
+- **M15hb** 实例配置写了 `"sticky": true` 时，该实例参与粘性；不写或 `false` 时完全不参与，请求行为与 0.1.8 逐字节一致（含 `route` 日志中 `sticky=miss`/`off` 的取值）。
+- **M15hc** 请求带 `x-deepseek-harness-session-id: abc123` 头时，`route` 日志的 `session` 为该标识的前 8 位、`src=header`。
+- **M15hd** 请求不带该头、但 body 的 `metadata.user_id` 里含 `{"session_id":"xyz789"}` 时，`src=metadata`、`session` 取其后 8 位规则同上。
+- **M15he** 两种来源都没有时 `src=none`，不写入也不查询会话记忆，选路顺序与 0.1.8 一致。
+- **M15hf** 同一会话标识第一次请求落到实例 A（`sticky=true`）并成功后，第二次请求的 `order` 首位为 A、`sticky=hit:A`，即使 A 不是配置顺序里的第一个可用实例。
+- **M15hg** 第二次请求若 A 已 `open`（连续失败达阈值），则该请求 `order` 回到配置顺序、`sticky=off`，且不因这次未命中而删除记忆（A 恢复后仍能命中）。
+- **M15hh** A `exhausted`（配额耗尽）或已被锁定时，同样不提升 A；锁定场景下锁定实例仍在 `order` 首位（M193）。
+- **M15hi** 会话在 A 成功后因 A 不可用漂到 B（`sticky=true`）并成功，随后 A 恢复可用，第三次请求的 `order` 首位仍为 B（M191），`sticky=hit:B`。
+- **M15hj** 会话上次成功落在 `sticky=false` 的实例 C，下一次请求 `order` 首位不是 C，而是配置顺序里第一个可用实例（M192）。
+- **M15hk** 记忆 TTL：把条目时间戳拨到 31 分钟前，同一会话再次请求时 `sticky=miss`，且 `order` 为配置顺序。
+- **M15hl** 条目数达到上限后写入新会话，最久未更新的条目被淘汰，其余条目仍可命中。
+- **M15hm** 候选中途失败继续按 M190 之后的顺序尝试时，既有降级、补漏（§24.21）、熔断计数（§24.16/§24.19）、锁定转交（§24.25）、字段透传（§24.20）语义均不变；粘性只影响首次尝试的次序。
+- **M15hn** Anthropic 流式响应带 `"cache_read_input_tokens": 8448,"cache_creation_input_tokens": 0` 时，成功日志含 `cache=read=8448 create=0`。
+- **M15ho** OpenAI 兼容响应 `usage` 带 `"prompt_cache_hit_tokens": 1024,"prompt_cache_miss_tokens": 128` 时，成功日志含 `cache=read=1024 create=128`（hit 映射 read、miss 映射 create）。
+- **M15hp** 上游响应完全不含缓存字段时成功日志打 `cache=-`，且 `/api/stats` 的任何字段都不因本次请求而变化（M196）。
+- **M15hq** 可视化配置页读取并保存一份含 `sticky: true` 的配置后，文件里的 `sticky` 仍在（不被静默丢弃）。
+
+### 24.33.3 已知限制
+
+- 会话记忆在进程内存里，**重启清零**。重启后每个活跃会话的第一次请求会 miss 一次粘性，只影响一回合的缓存命中，不影响正确性。
+- 记忆不落盘、不跨实例共享；当前部署是单进程，多副本部署时各副本各自记忆。
+- 上下文压缩后第一次请求本身就不可能命中缓存（输入内容变了），粘性只能保证压缩之后的后续请求回到同一上游。
+- 粘性不能让不同上游之间共享缓存；一旦真的漂到另一个上游，那一次请求的缓存命中仍然会丢。
+- dsh 额外发送的 `x-deepseek-harness-compact: 1` 可标识压缩请求，本次不利用。
+
+## §24.34 会话级路由可见性：WS 事件携带会话标识（并入 0.1.10）
+
+### 24.34.0 背景
+
+§24.33 已经能识别请求的会话标识，但只在**日志**里用（`route session=<8hex> src=<header|metadata|none>`），
+`/api/ws` 下发的事件没有任何会话字段。
+
+由此产生一个具体的缺口：一个 model-router 可以同时服务多个 DSH 进程、多个 DSH 会话窗口、
+claude-code、脚本等各种客户端，而 WS 是**全局广播**。外部消费者（典型如 DSH 的路由徽章插件）
+只能看到「有请求走了哪个实例」，无法回答「**我这个会话**的请求走了哪个实例」。
+
+用 User-Agent 区分不可行：已实测 `claude-code` 经 `dsh-claude-delegate` 转发时，
+UA 形如 `claude-cli/... client-app/dsh-claude-delegate/...`，同样含 `dsh` 子串，
+与 DSH 自身的 UA 无法用子串规则稳定区分。会话标识必须由请求方显式声明，并原样回传到事件流。
+
+DSH 侧已有官方扩展点可注入该标识：`dsh-llm-pi-ai` 在构造每个上游请求头时会执行
+`ctx.waterfall('llm-pi-ai/request-headers', request, headers, ...)`，其 `request.sessionId`
+即当前会话 id；插件在该瀑布里追加一个请求头即可，无需改动 DSH 源码。
+网关侧 `requestSession`（§24.33 M187）已经优先读取 `x-deepseek-harness-session-id`，
+因此**本条的网关改动只有「把已解析出的会话标识带进事件」这一件事**，不新增会话识别逻辑。
+
+### 24.34.1 决策
+
+- **M199** 本条并入 0.1.10，不单独发版。
+- **M200** `monitorStartEvent` 新增字段 `session`，值为 §24.33 M187 解析出的会话标识（8 位小写十六进制）。
+- **M201** `monitorRetryEvent` 同样新增 `session`。
+- **M202** `monitorRequestSnapshot`（WS `snapshot` 帧与结束行共用的历史环形缓冲条目）同样新增 `session`，
+  保证重连后回补的历史行也能按会话过滤。该结构只服务于 WS，不进入 `/api/stats`。
+- **M203** 会话标识为「无」（`src=none`）时该字段**省略**（`omitempty`），不下发空串、不下发占位符。
+- **M204** `session` 必须在 `start` 事件**首次广播之前**就写入监视器，不可晚到；
+  即解析会话标识与建立监视器的顺序必须保证 start 帧已带 session。
+- **M205** `session` 与 `route` 日志里的标识**必须完全一致**（同一解析结果、同一截取规则），
+  便于把事件流与日志逐条对齐。
+- **M206** `session` 是脱敏后的短哈希，本身不含原始 id，可以直接下发；
+  但**禁止**在任何事件里下发原始会话 id、`metadata.user_id` 原文或签名。
+- **M207** 除新增字段外，事件结构、字段顺序、既有字段语义一律不变；不新增事件类型。
+- **M208** 不改变转发行为、不改变 `route` 日志格式、不改变粘性判定、不改变统计口径与 token 计数。
+- **M209** `/api/stats` 的 `recentErrors[]` 不新增 `session`（错误摘要保持精简）；
+  需要按会话排查时用 WS 或日志。
+- **M210** 会话标识由请求方注入请求头 `x-deepseek-harness-session-id` 时，
+  §24.33 M187 的既有逻辑自然使其 `src=header` 并参与粘性；本条不为此新增开关，
+  也不因为新增该字段而改变 `src` 的判定优先级。
+
+### 24.34.2 验收
+
+- **M15ht** 请求带 `x-deepseek-harness-session-id: <id>` 时，`start` 帧的 `session` 等于该 id 的短哈希，
+  且与同时打印的 `route session=` 完全相同。
+- **M15hu** 请求不带任何会话标识时，`start` 帧**没有** `session` 字段（不是空串）。
+- **M15hv** 降级重试时，`retry` 帧的 `session` 与同一请求 `start` 帧一致。
+- **M15hw** 请求结束时，快照里那一行的 `session` 与 `start` 帧一致。
+- **M15hx** 新连接收到 `snapshot` 帧时，历史行的 `session` 与实时帧口径一致。
+- **M15hy** `session` 字段的出现不改变 `stats` 帧、`chunk` 帧与 `end` 帧的任何既有字段。
+- **M15hz** 转发到上游的请求字节逐字节不变（新增字段只影响事件，不影响代理）。
+- **M15ia** 两个不同会话 id 的请求产生两个不同的 `session` 值；同一会话 id 的多次请求值相同。
+- **M15ib** 事件里不出现原始会话 id 原文（用 `grep` 断言）。
+- **M15ic** `/api/stats` 的顶层结构与 `recentErrors[]` 结构不变。
+
+### 24.34.3 已知限制
+
+- 会话标识是否出现，完全取决于请求方是否声明；未注入请求头的客户端（如 claude-code）
+  仍按 `metadata.user_id` 解析，解析不到就没有 `session`。
+- 短哈希存在理论碰撞（4 字节）；同协议内 40 亿分之一的量级，运维可接受，不做额外消歧。
+- `session` 只表示「哪个会话」，不表示「哪个进程」；同一会话 id 跨进程复用时无法区分。

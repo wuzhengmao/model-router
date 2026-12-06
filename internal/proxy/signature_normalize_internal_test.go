@@ -249,7 +249,7 @@ func TestSignatureNormalizeStatsUnaffected(t *testing.T) {
 	run := func(payload string) (sseState, string) {
 		rec := newFlushRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-		tracker := newMonitorHub().trackRequest(req, protocolAnthropic, "sonnet")
+		tracker := newMonitorHub().trackRequest(req, protocolAnthropic, "sonnet", "")
 		outcome, err := (&Handler{}).copySSE(rec, io.NopCloser(strings.NewReader(payload)),
 			0, 0, 0, 0, true, true, "sig-inst", true, false, false, false, func() {}, tracker)
 		if err != nil {

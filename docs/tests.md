@@ -281,7 +281,7 @@ go test -race ./internal/proxy
 | UT-503 | 来源 IP | `TestClientIP` | `X-Forwarded-For: 203.0.113.9, 10.0.0.1`；`X-Forwarded-For: unknown`；无 XFF | 取首段；回退 `RemoteAddr` 去端口（`127.0.0.1`） |
 | UT-504 | 401 也打日志且不含密钥 | `TestAuthFailureIsLoggedWithoutSecrets` | 无凭据请求 + UA + XFF | 401；日志含 `req_model="n/a"`、`model="n/a"`、`client`、`ip`，不含 service token / api_key |
 | ET-1701 | 端到端客户端识别（手工） | `curl -A "claude-cli/2.1.323 (external, cli)"` 打代理 | 日志出现 `client=claude-code/2.1.323`；仅带 `X-Claude-Code-Session-Id` 时出现 `client=claude-code` |
-| ET-1702 | 容器来源 IP 限制（手工） | docker bridge 下从宿主机调用 | `ip` 为网关地址（如 `172.18.0.1`）；仅 `network_mode: host` 或反代透传 `X-Forwarded-For` 才能拿到真实 IP（README 已写明） |
+| ET-1702 | 容器来源 IP 限制（手工） | docker bridge 下从宿主机调用 | `ip` 为 docker 网桥的网关地址；仅 `network_mode: host` 或反代透传 `X-Forwarded-For` 才能拿到真实 IP（README 已写明） |
 
 ## 18. M4.4 验收对照（§17）
 
@@ -1298,3 +1298,37 @@ E1–E5（时间轴对齐/表头图例/客户端列）、E10–E11（四页主�
 - `TestInstanceTestClientCellBlank` 分两层：Go 侧构造无 clientIP/UA 的 `monitorRequestSnapshot`，断言序列化后为空串且不含 `–`/`operator`；HTML 侧提取 `clientCellText` 与 `refreshMonitorRow` 的客户端渲染块，断言缺值回落空串、tooltip 用 `filter(Boolean)` 拼接、TEST 行返回 `tag: 'TEST'`，且渲染前先清空 `clientIp` 再 append `req-client-tag` 徽标（行复用不累积 span）。项目暂无浏览器自动化测试，DOM 渲染由该静态契约覆盖。
 - `TestInstanceTestUsageAccounting` 用三个假上游覆盖 usage 解析：Anthropic 的 `message_start.message.usage` + `message_delta.usage`（验证后到者覆盖）、OpenAI 末尾 chunk 的 `usage`、以及完全不返回 usage 的流。断言全局与实例行的 `inTokens`/`outTokens` 增量，且无 usage 时测试仍成功、token 不变。
 - `TestInstanceTestUI` 读取 `../web/index.html` 做静态契约断言（13 列、列位置、按钮文案/标题、跳转与禁用逻辑、TEST 标记类名）；项目暂无浏览器自动化测试，M15gy 的「请求进行中禁用」由代码契约覆盖。统计页在点击后只负责发起请求并跳转，结果呈现由监控页的 TEST 行承担，因此不再断言就地刷新辅助函数。
+
+## 51. 第三十轮：实例级会话粘性与上游缓存观测（§24.33 M187–M198）
+
+### 51.1 用例
+
+| 编号 | 检查项 | 测试 | 判定 |
+|---|---|---|---|
+| UT-995 | M15hb 非 sticky 不参与 | `TestStickyDisabledByConfig` | 首轮 `sticky=miss order=front,back`；第二次成功记忆命中但 `sticky=off order=front,back`，front 被调用 2 次 |
+| UT-996 | M15hc 请求头来源 | `TestStickySessionFromHeader` | `x-deepseek-harness-session-id: abc123` 时 `route` 行含 `session=<sha256 前 8 hex> src=header` |
+| UT-997 | M15hd metadata 来源与优先级 | `TestStickySessionFromMetadataAndHeaderPriority` | `metadata.user_id` 内嵌 `session_id=xyz789` 时 `src=metadata` 且 `session` 为其哈希；头与 metadata 同时存在时 `src=header`、`session` 取头的哈希 |
+| UT-998 | M15he 无来源不记忆 | `TestStickyNoSessionSkipsMemory` | 不打印 `route` 行；front 两次都被首先尝试；会话记忆条目数为 0 |
+| UT-999 | M15hf 提升记忆实例 | `TestStickyPromotesRememberedInstance` | A 成功后下一请求 `sticky=hit:back order=back,front`；front 只被调用 1 次、back 2 次 |
+| UT-1000 | M15hg open 不提升且不删记忆 | `TestStickyOpenInstanceKeepsMemory` | A(back) open 时 `sticky=off order=front`，记忆仍为 back；拨过 degrade 后第三次请求 `sticky=hit:back order=back,front` |
+| UT-1001 | M15hh exhausted/锁定不提升 | `TestStickyExhaustedAndLockedNotPromoted` | exhausted：`sticky=off order=front` 且 back 不再被调用；locked：`order=front,back`（锁定实例恒在首位）、`sticky=off` |
+| UT-1002 | M15hi 不切回 | `TestStickyNoSwitchBackAfterRecovery` | A 恢复后请求仍 `sticky=hit:b order=b,a`，A 只被调用 1 次 |
+| UT-1003 | M15hj 非 sticky 不提升 | `TestStickyNonStickyInstanceNotPromoted` | 上次成功在 non-sticky 实例 c 时 `sticky=off order=a,c`，a 被再次调用 |
+| UT-1004 | M15hk TTL 过期 | `TestStickyTTLExpiry` | 时钟前进 31 分钟后 `sticky=miss order=front,back`，back 不再被调用 |
+| UT-1005 | M15hl 容量淘汰 | `TestSessionMemoryLRUEviction` | 写满 2048 条、刷新 0 号、再写第 2049 条：1 号（最久未更新）被淘汰，0/2/末条/新条仍命中，条目数保持 2048 |
+| UT-1006 | M15hm 既有语义不变 | `TestStickyKeepsFallbackAndBreakerSemantics` | 提升后首轮按 c,b 尝试；两候选失败后 §24.21 补漏轮仍调用链外实例并成功；b/c 的 `consecutiveFailures` 分别为 2/1 |
+| UT-1007 | M15hn Anthropic 缓存字段 | `TestCacheLogAnthropicStream` | `message_start` cache_read=8448/cache_creation=0、`message_delta` output=5：成功日志含 `↑8629 ↓5` 与 `cache=read=8448 create=0` |
+| UT-1008 | M15ho OpenAI 缓存字段 | `TestCacheLogOpenAIPromptCache` | `prompt_cache_hit_tokens=1024`/`prompt_cache_miss_tokens=128`：成功日志含 `cache=read=1024 create=128` |
+| UT-1009 | M15hp/M196 缺字段与统计不变 | `TestCacheLogMissingFieldsAndStatsUnchanged` | 无缓存字段时日志含 `cache=-`；`requests.total` +1、`inTokens` +100、`outTokens` +5，快照序列化不含 cache 字段 |
+| UT-1010 | M15hq 配置往返与前端保留 | `TestStickyConfigRoundTripAndUI` | `sticky=true` 解析为 true 且 marshal 后仍带 `"sticky":true`；缺省 false 且 `omitempty` 不输出；`index.html` 含 sticky 读取/写回与「会话粘连（sticky）」勾选框 |
+| UT-1011 | 空实例名不写记忆（纵深防护） | `TestStickyUnnamedInstanceNotRemembered` | 两个 `sticky:true` 且都成功的实例运行时名称置空，同一会话连发两次：两次均 `sticky=miss`、`order=` 相同、`h.sessions` 条目数为 0，请求始终由配置首位承接 |
+| UT-1012 | 构建与全量测试 | `gofmt -l .`、`go build ./...`、`go vet ./...`、`go test ./... -race -count=1` | 四条命令全部通过 |
+
+### 51.2 场景说明
+
+- 新增用例全部位于 `internal/proxy/sticky_internal_test.go`（`package proxy`）。路由类用例复用 §24.16/§24.20 的 `cbClock`、`newCBBackend`、`newCBHandler`，用假上游状态码驱动「首轮失败 → 下一候选成功」；日志用 `captureStreamLogs` 捕获标准 logger。
+- 会话标识断言使用测试侧独立计算的 sha256 前 4 字节（`stickyHash`），与实现的 8 位 hex 口径一致，不依赖固定常量。
+- open / 锁定 / 耗尽三类拒绝提升分别通过 `handler.recordFailure`（达到阈值）、`protocolRuntime.lockInstance` 与直接置 `quotaExhausted` 构造；`TestStickyOpenInstanceKeepsMemory` 在第二次请求（两候选均失败，记忆不变）后拨快 fake clock 越过 degrade，验证「未命中不删除记忆」。
+- `TestSessionMemoryLRUEviction` 直接驱动 `sessionMemory`（同一 package），用可变闭包时钟让各条目的 `updated` 互不相同，从而确定性断言 LRU 淘汰；容量常量与实现共用 `sessionCapacity`。
+- 缓存类用例使用临时 `httptest.Server` 返回固定 SSE/JSON：Anthropic 流带 `message_start.message.usage` 与 `message_delta.usage`，OpenAI 非流式带顶层 `usage`；`TestCacheLogMissingFieldsAndStatsUnchanged` 给 Handler 挂 `newMonitorHub()` 后比较请求前后的 `stats.snapshot`。
+- 项目没有浏览器自动化测试，M15hq 的配置页保留由 `config.Parse`/`json.Marshal` 往返 + `index.html` 静态契约断言覆盖（与 §24.31 M15gg 的做法一致）。

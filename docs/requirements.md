@@ -955,7 +955,7 @@ M4 验收后，用户要求两点配置结构修正：
 
 ```
 POST /v1/messages -> model="deepseek-v4-flash" (anthropic) total=2.82s ttft=0.71s in=31 out=300 gen=142 t/s
-POST /v1/chat/completions -> model="mti-flash" (openai) total=16.67s ttft=14.84s in=28 out=200 gen=109 t/s
+POST /v1/chat/completions -> model="deepseek-chat" (openai) total=16.67s ttft=14.84s in=28 out=200 gen=109 t/s
 ```
 
 - 保留既有「slow / slow stream / idle」等告警日志，可与请求行合并或分行，但不得丢失其判定结果。
@@ -1024,12 +1024,12 @@ X-Stainless-Lang: js / X-Stainless-Runtime: node / X-Stainless-Package-Version: 
 
 - 取值顺序：`X-Forwarded-For` 首段（trim 后非空、且不为 `unknown`）→ 否则 `r.RemoteAddr`。
 - **必须去掉端口**（`RemoteAddr` 形如 `10.0.0.5:54321`，取 host 部分）。
-- **容器部署限制（必须在 README 写明）**：docker bridge 网络下，容器内看到的来源 IP 是 **docker 网关地址**（如 `172.18.0.1`），不是真实客户端 IP；只有 `network_mode: host` 或前置反代透传 `X-Forwarded-For` 才能拿到真实地址。
+- **容器部署限制（必须在 README 写明）**：docker bridge 网络下，容器内看到的来源 IP 是 **docker 网关地址**（docker 网桥的网关地址），不是真实客户端 IP；只有 `network_mode: host` 或前置反代透传 `X-Forwarded-For` 才能拿到真实地址。
 
 ### 16.4 日志格式（在 §15.6 基础上扩展）
 
 ```
-POST /v1/messages -> model="mti-flash" (anthropic) client=claude-code/2.1.323 ip=172.18.0.1 total=2.82s ttft=0.71s in=31 out=300 gen=142 t/s
+POST /v1/messages -> model="deepseek-chat" (anthropic) client=claude-code/2.1.323 ip=192.0.2.10 total=2.82s ttft=0.71s in=31 out=300 gen=142 t/s
 ```
 
 - 字段顺序固定：`model` → 协议 → `client` → `ip` → `total` → `ttft` → `in` → `out` → `gen`。
@@ -1112,7 +1112,7 @@ POST /v1/messages -> model="mti-flash" (anthropic) client=claude-code/2.1.323 ip
 每请求结束打印一行，字段顺序固定：
 
 ```
-POST /v1/messages -> req_model="opus[1m]" model="mti-flash" (anthropic) client=claude-code/2.1.323 ip=172.18.0.1 total=2.82s ttft=0.71s in=31 out=300 gen=142 t/s
+POST /v1/messages -> req_model="opus[1m]" model="deepseek-chat" (anthropic) client=claude-code/2.1.323 ip=192.0.2.10 total=2.82s ttft=0.71s in=31 out=300 gen=142 t/s
 ```
 
 | 字段 | 说明 |
@@ -1511,7 +1511,7 @@ POST /v1/messages -> req_model="opus[1m]" model="mti-flash" (anthropic) client=c
 
 ### 23.1 背景
 
-浏览器或健康检查发来的非 AI 请求（如 `GET /favicon.ico`）经过代理时，日志会打印 `-> n/a/n/a (n/a) in 0.000s ↑n/a ↓n/a from 172.18.0.1 Mozilla/5.0`——既噪声大又误导（看起来像一次失败的上游调用）。用户要求："非 ai的请求，不要显示 in/out token的统计"。
+浏览器或健康检查发来的非 AI 请求（如 `GET /favicon.ico`）经过代理时，日志会打印 `-> n/a/n/a (n/a) in 0.000s ↑n/a ↓n/a from 192.0.2.10 Mozilla/5.0`——既噪声大又误导（看起来像一次失败的上游调用）。用户要求："非 ai的请求，不要显示 in/out token的统计"。
 
 只区分"有没有 usage"并不够：请求可能从未路由到任何模型（favicon、401 拒绝、未知路径），也可能已路由到上游但没拿到任何 usage（上游返回空响应或错误体）。三种状态对应三种日志形态，因此请求日志统一定义为三档。
 
@@ -1521,9 +1521,9 @@ POST /v1/messages -> req_model="opus[1m]" model="mti-flash" (anthropic) client=c
 
 | 编号 | 条件 | 日志形态 |
 |---|---|---|
-| D1 | `!hasModel`（从未路由到任何模型：favicon、401 拒绝、未知路径） | `GET /favicon.ico in 0.000s from 172.18.0.1 Mozilla/5.0`——既无 `-> name/model (req_model)` 段，也无 `↑in ↓out` 段 |
+| D1 | `!hasModel`（从未路由到任何模型：favicon、401 拒绝、未知路径） | `GET /favicon.ico in 0.000s from 192.0.2.10 Mozilla/5.0`——既无 `-> name/model (req_model)` 段，也无 `↑in ↓out` 段 |
 | D2 | `hasModel` 但本次没有拿到任何 usage（`!hasIn && !hasOut`） | `POST /v1/messages -> MTI/mti-pro (sonnet) in 0.002s from 127.0.0.1 Go-http-client/1.1`——保留模型段，省略 `↑↓` 段 |
-| D3 | `hasModel` 且有 usage | `POST /anthropic/v1/messages -> MTI/mti-flash (claude-sonnet-5) in 6.325s ↑870 ↓1185 229t/s from 172.18.0.1 deepseek-harness/0.2.2-rc.1`——完整格式，含可选的 `<n>t/s ` 段 |
+| D3 | `hasModel` 且有 usage | `POST /anthropic/v1/messages -> DeepSeek/deepseek-chat (claude-sonnet-5) in 6.325s ↑870 ↓1185 229t/s from 192.0.2.10 deepseek-harness/0.2.2-rc.1`——完整格式，含可选的 `<n>t/s ` 段 |
 
 补充规则：
 

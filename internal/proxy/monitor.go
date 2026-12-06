@@ -564,6 +564,9 @@ type monitorStartEvent struct {
 	// Tag marks a diagnostic-only row; "TEST" for connectivity tests (§24.32
 	// M183). Ordinary requests leave it empty.
 	Tag string `json:"tag,omitempty"`
+	// Session is the §24.33 session short hash (§24.34 M200); omitted when the
+	// request carries no session identifier.
+	Session string `json:"session,omitempty"`
 }
 
 type monitorChunkEvent struct {
@@ -587,6 +590,8 @@ type monitorRetryEvent struct {
 	InstName      string `json:"instName"`
 	UpstreamModel string `json:"upstreamModel"`
 	Reason        string `json:"reason"`
+	// §24.34 M201: same value as the start event of this request.
+	Session string `json:"session,omitempty"`
 }
 
 type monitorEndEvent struct {
@@ -652,6 +657,9 @@ type monitorRequestSnapshot struct {
 	Ended         bool                   `json:"ended"`
 	// §24.32 M183: diagnostic tag, "TEST" for connectivity tests.
 	Tag string `json:"tag,omitempty"`
+	// §24.34 M202: same value as the start event, so replayed history keeps the
+	// session association.
+	Session string `json:"session,omitempty"`
 }
 
 type monitorSnapshotEvent struct {
@@ -712,6 +720,9 @@ type requestMonitor struct {
 	reqModel  string
 	clientIP  string
 	userAgent string
+	// session is the §24.34 M204 session short hash. It is fixed at creation
+	// (before the start event can be broadcast) and never modified.
+	session string
 	// tag marks a diagnostic-only row (§24.32 M183); immutable after creation.
 	tag string
 
@@ -794,7 +805,7 @@ func (h *monitorHub) cancelRequest(id string) bool {
 // trackRequest always returns a tracker so cumulative statistics and the recent
 // request ring keep working with no WebSocket client connected. A handler built
 // directly (without a Server) has no hub and keeps the original nil tracker.
-func (h *monitorHub) trackRequest(r *http.Request, proto protocol, reqModel string) *requestMonitor {
+func (h *monitorHub) trackRequest(r *http.Request, proto protocol, reqModel, session string) *requestMonitor {
 	if h == nil {
 		return nil
 	}
@@ -811,6 +822,7 @@ func (h *monitorHub) trackRequest(r *http.Request, proto protocol, reqModel stri
 		reqModel:  reqModel,
 		clientIP:  clientIP(r),
 		userAgent: r.Header.Get("User-Agent"),
+		session:   session,
 	}
 	h.registerActive(monitor)
 	return monitor
@@ -847,7 +859,7 @@ func (h *monitorHub) newRequest(r *http.Request, proto protocol, reqModel string
 	if !h.hasClients() {
 		return nil
 	}
-	return h.trackRequest(r, proto, reqModel)
+	return h.trackRequest(r, proto, reqModel, "")
 }
 
 func (m *requestMonitor) begin(cand *candidate) {
@@ -874,6 +886,7 @@ func (m *requestMonitor) begin(cand *candidate) {
 		InstName:      m.instName,
 		UpstreamModel: m.upstreamModel,
 		Tag:           m.tag,
+		Session:       m.session,
 	}
 	m.mu.Unlock()
 	if !first || !m.hub.hasClients() {
@@ -971,6 +984,7 @@ func (m *requestMonitor) retry(next *candidate, reason string) {
 		InstName:      next.inst.name,
 		UpstreamModel: next.model,
 		Reason:        reason,
+		Session:       m.session,
 	})
 }
 
@@ -1023,6 +1037,7 @@ func (m *requestMonitor) snapshotInProgress(now time.Time) (monitorRequestSnapsh
 		TPS:           tps,
 		Ended:         false,
 		Tag:           m.tag,
+		Session:       m.session,
 	}, true
 }
 
@@ -1082,6 +1097,7 @@ func (m *requestMonitor) end(status int, err error, metrics attemptMetrics) {
 		ReqShape:      metrics.reqShape,
 		Ended:         true,
 		Tag:           m.tag,
+		Session:       m.session,
 	}
 	m.mu.Unlock()
 

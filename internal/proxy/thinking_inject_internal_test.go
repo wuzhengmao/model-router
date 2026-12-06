@@ -65,7 +65,7 @@ func tiRun(t *testing.T, payload string, parse, normalize, inject bool) (string,
 	t.Helper()
 	rec := newFlushRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-	tracker := newMonitorHub().trackRequest(req, protocolAnthropic, "sonnet")
+	tracker := newMonitorHub().trackRequest(req, protocolAnthropic, "sonnet", "")
 	outcome, err := (&Handler{}).copySSE(rec, io.NopCloser(strings.NewReader(payload)),
 		0, 0, 0, 0, false, parse, "ti-inst", normalize, inject, false, false, func() {}, tracker)
 	if err != nil {

@@ -87,11 +87,11 @@ func TestTrackerRecordsStatsWithoutClients(t *testing.T) {
 	if hub.hasClients() {
 		t.Fatal("fresh hub reports clients")
 	}
-	success := hub.trackRequest(req, protocolAnthropic, "sonnet")
+	success := hub.trackRequest(req, protocolAnthropic, "sonnet", "")
 	success.begin(&candidate{inst: &instanceRuntime{name: "A"}, model: "model-a"})
 	success.end(200, nil, attemptMetrics{})
 
-	failed := hub.trackRequest(req, protocolAnthropic, "sonnet")
+	failed := hub.trackRequest(req, protocolAnthropic, "sonnet", "")
 	failed.begin(&candidate{inst: &instanceRuntime{name: "B"}, model: "model-b"})
 	failed.end(200, errors.New("stream broke"), attemptMetrics{})
 
@@ -125,7 +125,7 @@ func TestTrackerRecordsStatsWithoutClients(t *testing.T) {
 func TestStatsErrorSummaryTruncated(t *testing.T) {
 	hub := newMonitorHub()
 	req := httptest.NewRequest("POST", "/v1/messages", nil)
-	tracker := hub.trackRequest(req, protocolAnthropic, "sonnet")
+	tracker := hub.trackRequest(req, protocolAnthropic, "sonnet", "")
 	tracker.end(502, errors.New(stringsOfLength(statsErrorSummaryRune+40)), attemptMetrics{})
 
 	snapshot := hub.stats.snapshot(0, time.Now())
